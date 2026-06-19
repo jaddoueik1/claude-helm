@@ -1,0 +1,97 @@
+import Foundation
+
+/// Reads git state for a project directory by shelling out to `git`.
+public enum GitService {
+
+    /// Resolves the `git` executable. Prefers the standard Command Line Tools
+    /// path, then falls back to `/usr/bin/env git`.
+    static func gitExecutable() -> String {
+        let candidates = ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return path
+        }
+        return "/usr/bin/git"
+    }
+
+    private static func git(_ args: [String], at path: String) -> ProcessResult {
+        ProcessRunner.run(executable: gitExecutable(), arguments: args, currentDirectory: path)
+    }
+
+    public static func isRepository(at path: String) -> Bool {
+        let result = git(["rev-parse", "--is-inside-work-tree"], at: path)
+        return result.succeeded && result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+    }
+
+    /// Returns branch, ahead/behind, and changed files. Off-main.
+    public static func status(at path: String) async -> GitStatus {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: statusSync(at: path))
+            }
+        }
+    }
+
+    static func statusSync(at path: String) -> GitStatus {
+        guard isRepository(at: path) else { return .notARepository }
+        let result = git(["status", "--porcelain=v1", "-b", "--untracked-files=all"], at: path)
+        guard result.succeeded else { return GitStatus(isRepository: true) }
+        return parseStatus(result.stdout)
+    }
+
+    /// Parses `git status --porcelain=v1 -b` output.
+    static func parseStatus(_ output: String) -> GitStatus {
+        var branch: String?
+        var ahead = 0
+        var behind = 0
+        var changes: [GitFileChange] = []
+
+        for rawLine in output.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            if line.hasPrefix("## ") {
+                let info = String(line.dropFirst(3))
+                // e.g. "main...origin/main [ahead 1, behind 2]"
+                let namePart = info.split(separator: " ").first.map(String.init) ?? info
+                branch = namePart.components(separatedBy: "...").first
+                if let range = info.range(of: "ahead "),
+                   let n = Int(info[range.upperBound...].prefix { $0.isNumber }) {
+                    ahead = n
+                }
+                if let range = info.range(of: "behind "),
+                   let n = Int(info[range.upperBound...].prefix { $0.isNumber }) {
+                    behind = n
+                }
+            } else if line.count >= 3 {
+                let statusCode = String(line.prefix(2))
+                var pathPart = String(line.dropFirst(3))
+                // Renamed entries look like "old -> new"; keep the new path.
+                if let arrow = pathPart.range(of: " -> ") {
+                    pathPart = String(pathPart[arrow.upperBound...])
+                }
+                let staged = statusCode.first != " " && statusCode != "??"
+                changes.append(GitFileChange(path: pathPart, statusCode: statusCode, staged: staged))
+            }
+        }
+        return GitStatus(isRepository: true, branch: branch, ahead: ahead, behind: behind, changes: changes)
+    }
+
+    /// Unified diff for the whole working tree, or a single file. Includes
+    /// untracked files via an explicit intent-to-add-free fallback.
+    public static func diff(at path: String, file: String? = nil, staged: Bool = false) async -> String {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var args = ["diff", "--no-color"]
+                if staged { args.append("--cached") }
+                if let file { args.append(contentsOf: ["--", file]) }
+                let tracked = git(args, at: path).stdout
+
+                // For an untracked file, `git diff` shows nothing; synthesize one.
+                if let file, tracked.isEmpty, !staged {
+                    let untracked = git(["diff", "--no-color", "--no-index", "/dev/null", file], at: path).stdout
+                    continuation.resume(returning: untracked.isEmpty ? tracked : untracked)
+                    return
+                }
+                continuation.resume(returning: tracked)
+            }
+        }
+    }
+}

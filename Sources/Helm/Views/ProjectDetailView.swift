@@ -1,0 +1,245 @@
+import SwiftUI
+import AppKit
+import HelmCore
+
+struct ProjectDetailView: View {
+    @Environment(AppState.self) private var app
+    let project: Project
+
+    @State private var showNewSession = false
+
+    var body: some View {
+        @Bindable var app = app
+        VStack(spacing: 0) {
+            header
+            Divider().overlay(Theme.stroke)
+            tabBar
+            Divider().overlay(Theme.stroke)
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Theme.bg)
+        .navigationTitle(project.name)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    app.startNewSession(project: project)
+                } label: {
+                    Label("New Session", systemImage: "play.fill")
+                }
+                .disabled(app.claudePath == nil || !project.exists)
+                .help(app.claudePath == nil ? "Set the claude path in Settings" : "Start a new Claude session")
+            }
+            ToolbarItem {
+                Button {
+                    showNewSession = true
+                } label: {
+                    Label("New Session with Prompt…", systemImage: "text.badge.plus")
+                }
+                .disabled(app.claudePath == nil || !project.exists)
+            }
+        }
+        .sheet(isPresented: $showNewSession) {
+            NewSessionSheet(project: project)
+        }
+        .onChange(of: app.detailTab) { _, tab in
+            if tab == .diffs { app.refreshGit(project: project) }
+        }
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(project.name).font(.title2.bold()).foregroundStyle(Theme.textPrimary)
+                Text(project.path)
+                    .font(.caption).foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            if let git = app.gitStatuses[project.id], git.isRepository {
+                Label(git.branch ?? "—", systemImage: "arrow.triangle.branch")
+                    .font(.caption.weight(.medium)).foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(Capsule().fill(Theme.surfaceHover))
+                    .overlay(Capsule().stroke(Theme.stroke))
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
+    // MARK: - Tab bar
+
+    @ViewBuilder
+    private var tabBar: some View {
+        @Bindable var app = app
+        HStack(spacing: 6) {
+            ForEach(AppState.DetailTab.allCases) { tab in
+                let selected = app.detailTab == tab
+                Button { app.detailTab = tab } label: {
+                    Label(tab.rawValue, systemImage: tab.symbol)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(selected ? Theme.accent : Theme.textSecondary)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
+                            .fill(selected ? Theme.accentSoft : .clear))
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+    }
+
+    // MARK: - Content
+
+    @ViewBuilder
+    private var content: some View {
+        switch app.detailTab {
+        case .session:
+            SessionSplitView(project: project)
+        case .diffs:
+            DiffView(project: project)
+        case .history:
+            HistoryView(project: project) { sessionID in
+                app.openSession(projectID: project.id, sessionID: sessionID)
+            }
+        }
+    }
+}
+
+/// The Session tab: a live terminal and the structured conversation, side by side
+/// (an adjustable split) for the currently focused session.
+private struct SessionSplitView: View {
+    @Environment(AppState.self) private var app
+    let project: Project
+
+    private var tabs: [TerminalTab] { app.openTerminals[project.id] ?? [] }
+    private var selectedID: String? { app.selectedTerminal[project.id] }
+    private var hasLiveTerminal: Bool {
+        guard let selectedID else { return false }
+        return tabs.contains { $0.id == selectedID }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !tabs.isEmpty {
+                terminalTabBar(tabs)
+                Divider()
+            }
+            HSplitView {
+                paneColumn(title: "Terminal", systemImage: "terminal") {
+                    terminalSide
+                }
+                .frame(minWidth: 340)
+
+                paneColumn(title: "Usage", systemImage: "gauge.with.dots.needle.bottom.50percent") {
+                    UsageView(project: project)
+                }
+                .frame(minWidth: 300)
+            }
+        }
+    }
+
+    // MARK: - Side scaffolding
+
+    private func paneColumn<Content: View>(title: String, systemImage: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Label(title, systemImage: systemImage)
+                    .font(.caption.bold())
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer()
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Theme.sidebar)
+            Divider().overlay(Theme.stroke)
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - Terminal side
+
+    @ViewBuilder
+    private var terminalSide: some View {
+        if hasLiveTerminal {
+            ZStack {
+                ForEach(tabs) { tab in
+                    TerminalPane(launch: tab.launch)
+                        .opacity(selectedID == tab.id ? 1 : 0)
+                        .allowsHitTesting(selectedID == tab.id)
+                        .id(tab.id)
+                }
+            }
+        } else {
+            notRunningState
+        }
+    }
+
+    @ViewBuilder
+    private var notRunningState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "terminal").font(.system(size: 38)).foregroundStyle(Theme.textTertiary)
+            if let selectedID, let session = app.transcripts[project.id]?.first(where: { $0.id == selectedID }) {
+                Text("This session isn't running").font(.headline).foregroundStyle(Theme.textPrimary)
+                Button {
+                    app.resumeSession(project: project, sessionID: selectedID, title: session.displayTitle)
+                } label: {
+                    Label("Resume session", systemImage: "play.fill")
+                }
+                .buttonStyle(.helmPrimary)
+                .disabled(app.claudePath == nil || !project.exists)
+            } else {
+                Text("No active session").font(.headline).foregroundStyle(Theme.textPrimary)
+                if app.claudePath == nil {
+                    Text("`claude` not found — set its path in Settings.")
+                        .font(.caption).foregroundStyle(Theme.textSecondary)
+                } else {
+                    Button {
+                        app.startNewSession(project: project)
+                    } label: {
+                        Label("Start a Claude session", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.helmPrimary)
+                    .disabled(!project.exists)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.bg)
+    }
+
+    // MARK: - Terminal sub-tab bar
+
+    private func terminalTabBar(_ tabs: [TerminalTab]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(tabs) { tab in
+                    let isSelected = selectedID == tab.id
+                    let isRunning = app.sessions.isRunning(sessionID: tab.id)
+                    HStack(spacing: 6) {
+                        StatusDot(color: isRunning ? Theme.running : Theme.textTertiary, glow: isRunning, size: 6)
+                        Text(tab.title).font(.caption).lineLimit(1)
+                            .foregroundStyle(isSelected ? Theme.accent : Theme.textSecondary)
+                        Button {
+                            app.closeTerminal(projectID: project.id, sessionID: tab.id)
+                        } label: {
+                            Image(systemName: "xmark").font(.system(size: 8))
+                        }
+                        .buttonStyle(.plain).foregroundStyle(Theme.textTertiary)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isSelected ? Theme.accentSoft : Color.clear))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(isSelected ? Theme.accentBorder : Theme.stroke, lineWidth: 1))
+                    .onTapGesture { app.selectedTerminal[project.id] = tab.id }
+                }
+            }
+            .padding(8)
+        }
+        .background(Theme.sidebar)
+    }
+}

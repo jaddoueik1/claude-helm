@@ -1,0 +1,16 @@
+# Swift / SwiftPM build artifacts
+.build/
+.swiftpm/
+*.o
+*.swiftmodule
+
+# Built app bundle (produced by scripts/bundle.sh)
+Helm.app/
+
+# macOS
+.DS_Store
+
+# Xcode (if ever added)
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
