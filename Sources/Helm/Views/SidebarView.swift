@@ -18,6 +18,11 @@ struct SidebarView: View {
                         app.selection = .dashboard
                     }
 
+                    navRow(title: "Assistant", systemImage: "sparkles",
+                           selected: app.selection == .project(AppState.assistantID)) {
+                        app.selectAssistant()
+                    }
+
                     ForEach(app.workspace.spaces) { space in
                         sectionLabel(space)
                         ForEach(space.projects) { project in

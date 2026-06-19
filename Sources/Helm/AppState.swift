@@ -72,6 +72,22 @@ final class AppState {
     /// Live build log lines per space.
     var kgLogs: [UUID: [String]] = [:]
 
+    // Remote (phone) access
+    var remoteServer: RemoteServer?
+    let ngrok = NgrokTunnel()
+    var ngrokPath: String?
+    var remoteRunning = false
+    var remoteURLs: [String] = []
+    var ngrokURL: String?
+    var remoteToken: String { remoteServer?.token ?? "" }
+    var remotePort: UInt16 { remoteServer?.port ?? 8765 }
+    /// URL to encode in the QR — opens the web app and auto-pairs via the `#`
+    /// fragment (fragments are never sent to the server or logged).
+    var remotePairingURL: String? {
+        guard let base = ngrokURL, !remoteToken.isEmpty else { return nil }
+        return "\(base)/#\(remoteToken)"
+    }
+
     private var watchers: [UUID: TranscriptWatcher] = [:]
 
     init() {
@@ -87,7 +103,8 @@ final class AppState {
 
     /// Resolves the shell environment off the main actor, then wires it in.
     func bootstrap() async {
-        HookBridge.install()
+        if remoteServer == nil { remoteServer = RemoteServer(app: self) }
+        HookBridge.install(token: remoteServer!.token, port: remoteServer!.port)
         sessions.settingsPath = HookBridge.settingsURL.path
         let env = await Task.detached(priority: .userInitiated) {
             ShellEnvironment.resolve()
@@ -96,8 +113,203 @@ final class AppState {
         claudePath = env.claudePath
         environmentResolved = true
         graphifyPath = await Task.detached(priority: .utility) { AppState.resolveGraphify(env: env.environment) }.value
+        ngrokPath = await Task.detached(priority: .utility) { AppState.resolveNgrok(env: env.environment) }.value
         loadKGStatuses()
+        loadPush()
         refreshAllDashboard()
+        if UserDefaults.standard.bool(forKey: "helm.remote.enabled") { enableRemote() }
+    }
+
+    // MARK: - Remote (phone) access
+
+    func enableRemote() {
+        if remoteServer == nil { remoteServer = RemoteServer(app: self) }
+        remoteServer?.start()
+        remoteRunning = remoteServer?.isRunning ?? false
+        UserDefaults.standard.set(remoteRunning, forKey: "helm.remote.enabled")
+        startNgrok()
+    }
+
+    func disableRemote() {
+        ngrok.stop()
+        remoteServer?.stop()
+        remoteRunning = false
+        remoteURLs = []
+        ngrokURL = nil
+        UserDefaults.standard.set(false, forKey: "helm.remote.enabled")
+    }
+
+    /// Starts an ngrok tunnel exposing the local server to a public HTTPS URL.
+    private func startNgrok() {
+        guard remoteRunning else { return }
+        remoteURLs = ["Starting ngrok tunnel…"]
+        ngrok.ngrokPath = ngrokPath
+        guard ngrokPath != nil else {
+            remoteURLs = ["ngrok not found — install it (brew install ngrok) and run: ngrok config add-authtoken <token>"]
+            return
+        }
+        ngrok.start(port: remotePort, environment: sessions.environment.environment) { [weak self] url in
+            guard let self else { return }
+            self.ngrokURL = url
+            if let url {
+                self.remoteURLs = ["\(url)  ✓ public HTTPS — open on your phone from anywhere"]
+            } else {
+                self.remoteURLs = [self.ngrok.lastError ?? "ngrok tunnel failed to start.",
+                                   "Check: ngrok config add-authtoken <token>"]
+            }
+        }
+    }
+
+    nonisolated private static func resolveNgrok(env: [String: String]) -> String? {
+        let candidates = ["/opt/homebrew/bin/ngrok", "/usr/local/bin/ngrok"]
+        if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) { return found }
+        let shell = env["SHELL"] ?? "/bin/zsh"
+        let probe = ProcessRunner.run(executable: shell, arguments: ["-lic", "command -v ngrok"], environment: env)
+        let path = probe.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (probe.succeeded && FileManager.default.isExecutableFile(atPath: path)) ? path : nil
+    }
+
+    // Snapshot of state for the phone.
+    func remoteStateJSON() -> Data {
+        struct RProject: Codable { let id, name, path: String; let running: Int; let branch: String?; let changes: Int }
+        struct RSpace: Codable { let id, name, symbol: String; let kgNodes: Int?; let projects: [RProject] }
+        struct RSession: Codable { let id, projectId, projectName, title: String; let running: Bool }
+        struct Root: Codable { let spaces: [RSpace]; let sessions: [RSession] }
+
+        let spacesOut = workspace.spaces.map { space in
+            RSpace(id: space.id.uuidString, name: space.name, symbol: space.symbol,
+                   kgNodes: kgStatuses[space.id]?.isBuilt == true ? kgStatuses[space.id]?.nodes : nil,
+                   projects: space.projects.map { p in
+                       let running = sessions.runningSessions(forProject: p.id).filter { $0.state == .running }.count
+                       let git = gitStatuses[p.id]
+                       return RProject(id: p.id.uuidString, name: p.name, path: p.path,
+                                       running: running, branch: git?.branch, changes: git?.changeCount ?? 0)
+                   })
+        }
+        let sessOut = sessions.sessions.map { s in
+            RSession(id: s.id, projectId: s.projectID.uuidString,
+                     projectName: workspace.project(withID: s.projectID)?.name ?? "?",
+                     title: s.title, running: s.state == .running)
+        }
+        return (try? JSONEncoder().encode(Root(spaces: spacesOut, sessions: sessOut))) ?? Data("{}".utf8)
+    }
+
+    /// Starts a session from the phone and ensures its PTY exists so the phone
+    /// can attach immediately.
+    func remoteStartSession(projectID: UUID) -> String? {
+        guard let project = workspace.project(withID: projectID),
+              let launch = sessions.makeNewSessionLaunch(
+                  project: project, mcpConfigPath: kgMCPConfigPath(forProjectID: projectID))
+        else { return nil }
+        let tab = TerminalTab(id: launch.sessionID, launch: launch, title: "Session")
+        openTerminals[project.id, default: []].append(tab)
+        launches[tab.id] = (project.id, tab)
+        selectedTerminal[project.id] = tab.id
+        sessions.register(launch: launch, title: "Session", isResume: false)
+        startWatching(project: project)
+        terminals.sessionIO(launch: launch)   // start the PTY now
+        return launch.sessionID
+    }
+
+    /// Returns the live SessionIO for a session, creating it from the stored
+    /// launch if it hasn't been hosted locally yet.
+    func ensureSessionIO(sessionID: String) -> SessionIO? {
+        if let io = terminals.sessionIO(for: sessionID) { return io }
+        if let stored = launches[sessionID] { return terminals.sessionIO(launch: stored.launch.launch) }
+        return nil
+    }
+
+    func terminalInput(sessionID: String, text: String) {
+        terminals.sessionIO(for: sessionID)?.writeRemote(text)
+    }
+
+    func resizeSession(sessionID: String, cols: Int, rows: Int) {
+        terminals.sessionIO(for: sessionID)?.resize(cols: cols, rows: rows)
+    }
+
+    // MARK: - Notifications (attention pings)
+
+    private var vapidPrivate = Data()
+    var vapidPublicKeyB64: String { WebPush.vapidPublicKeyB64url(privateKeyRaw: vapidPrivate) ?? "" }
+    private(set) var pushSubscriptions: [PushSubscription] = []
+
+    func loadPush() {
+        if let d = UserDefaults.standard.data(forKey: "helm.vapid.private") {
+            vapidPrivate = d
+        } else {
+            vapidPrivate = WebPush.generateVAPIDPrivateKey()
+            UserDefaults.standard.set(vapidPrivate, forKey: "helm.vapid.private")
+        }
+        if let d = UserDefaults.standard.data(forKey: "helm.push.subs"),
+           let subs = try? JSONDecoder().decode([PushSubscription].self, from: d) {
+            pushSubscriptions = subs
+        }
+    }
+
+    func addPushSubscription(_ sub: PushSubscription) {
+        guard !pushSubscriptions.contains(where: { $0.endpoint == sub.endpoint }) else { return }
+        pushSubscriptions.append(sub)
+        if let d = try? JSONEncoder().encode(pushSubscriptions) {
+            UserDefaults.standard.set(d, forKey: "helm.push.subs")
+        }
+    }
+
+    /// Fires a native notification AND a Web Push to every subscribed phone.
+    func deliverAttention(title: String, body: String) {
+        Notifier.notify(title: title, body: body)
+        guard !pushSubscriptions.isEmpty, !vapidPrivate.isEmpty,
+              let payload = try? JSONSerialization.data(withJSONObject: ["title": title, "body": body])
+        else { return }
+        let subs = pushSubscriptions
+        let vapid = vapidPrivate
+        Task.detached(priority: .utility) {
+            for sub in subs {
+                _ = WebPush.send(subscription: sub, payload: payload, vapidPrivateRaw: vapid, subject: "mailto:helm@helm.app")
+            }
+        }
+    }
+
+    // MARK: - Remote workspace management (from the phone)
+
+    @discardableResult
+    func remoteCreateSpace(name: String, symbol: String?) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+        workspace.addSpace(name: trimmed, symbol: (symbol?.isEmpty == false) ? symbol! : "folder")
+        return true
+    }
+
+    @discardableResult
+    func remoteRenameSpace(id: String, name: String) -> Bool {
+        guard let uid = UUID(uuidString: id), !name.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        workspace.renameSpace(id: uid, to: name.trimmingCharacters(in: .whitespaces))
+        return true
+    }
+
+    @discardableResult
+    func remoteDeleteSpace(id: String) -> Bool {
+        guard let uid = UUID(uuidString: id) else { return false }
+        workspace.removeSpace(id: uid)
+        return true
+    }
+
+    /// Adds a project by absolute path (must exist as a directory on this Mac).
+    @discardableResult
+    func remoteAddProject(spaceID: String, path: String, name: String?) -> Bool {
+        guard let uid = UUID(uuidString: spaceID) else { return false }
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: standardized, isDirectory: &isDir), isDir.boolValue else { return false }
+        let added = workspace.addProject(path: standardized, toSpace: uid, name: name)
+        if added != nil { refreshAllDashboard() }
+        return added != nil
+    }
+
+    @discardableResult
+    func remoteRemoveProject(id: String) -> Bool {
+        guard let uid = UUID(uuidString: id) else { return false }
+        workspace.removeProject(id: uid)
+        return true
     }
 
     nonisolated private static func resolveGraphify(env: [String: String]) -> String? {
@@ -181,8 +393,18 @@ final class AppState {
 
     // MARK: - Selection helpers
 
+    /// The built-in "Assistant" — a virtual project at the home directory.
+    static let assistantID = UUID(uuidString: "a5515700-0000-4000-8000-000000000001")!
+    var assistantProject: Project {
+        Project(id: Self.assistantID, name: "Assistant",
+                path: FileManager.default.homeDirectoryForCurrentUser.path)
+    }
+
     var selectedProject: Project? {
-        if case .project(let id) = selection { return workspace.project(withID: id) }
+        if case .project(let id) = selection {
+            if id == Self.assistantID { return assistantProject }
+            return workspace.project(withID: id)
+        }
         return nil
     }
 
@@ -191,6 +413,15 @@ final class AppState {
         startWatching(project: project)
         refreshTranscripts(projectID: project.id)
         refreshGit(project: project)
+    }
+
+    /// Selects the built-in Assistant and launches a session in the home folder
+    /// if one isn't already running.
+    func selectAssistant() {
+        let p = assistantProject
+        select(project: p)
+        let live = sessions.runningSessions(forProject: Self.assistantID).contains { $0.state == .running }
+        if !live { startNewSession(project: p) }
     }
 
     // MARK: - Sessions

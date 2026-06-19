@@ -19,11 +19,13 @@ enum HookBridge {
     static var scriptURL: URL { supportDir.appendingPathComponent("helm-hook.py") }
     static var settingsURL: URL { supportDir.appendingPathComponent("helm-hooks-settings.json") }
 
-    /// Writes the hook script and settings file (idempotent; safe to call each launch).
-    static func install() {
+    /// Writes the hook script and settings file (idempotent; safe to call each
+    /// launch). Bakes in the current pairing token + port so the hook can ping
+    /// Helm's `/internal/attention` endpoint.
+    static func install(token: String, port: UInt16) {
         try? FileManager.default.createDirectory(at: hooksDir, withIntermediateDirectories: true)
-        try? scriptContents.write(to: scriptURL, atomically: true, encoding: .utf8)
-        try? settingsContents.write(to: settingsURL, atomically: true, encoding: .utf8)
+        try? scriptContents(token: token, port: port).write(to: scriptURL, atomically: true, encoding: .utf8)
+        try? settingsContents().write(to: settingsURL, atomically: true, encoding: .utf8)
     }
 
     static func hookInfoURL(forProjectPath path: String) -> URL {
@@ -39,31 +41,46 @@ enum HookBridge {
 
     // MARK: - Generated files
 
-    private static var scriptContents: String {
+    private static func scriptContents(token: String, port: UInt16) -> String {
         """
         #!/usr/bin/env python3
-        # Helm hook: records the session's transcript path keyed by cwd.
-        import sys, json, os
+        # Helm hook: records the session transcript path, and pings Helm when a
+        # session needs attention (Notification = waiting on you; Stop = turn done).
+        import sys, json, os, urllib.request
         try:
             obj = json.loads(sys.stdin.read())
         except Exception:
             sys.exit(0)
         cwd = obj.get("cwd")
-        if not cwd:
-            sys.exit(0)
-        hooks_dir = os.path.expanduser("~/Library/Application Support/Helm/hooks")
-        try:
-            os.makedirs(hooks_dir, exist_ok=True)
-            enc = cwd.replace("/", "-") + ".json"
-            with open(os.path.join(hooks_dir, enc), "w") as f:
-                json.dump(obj, f)
-        except Exception:
-            pass
+        event = obj.get("hook_event_name", "")
+        if cwd:
+            hooks_dir = os.path.expanduser("~/Library/Application Support/Helm/hooks")
+            try:
+                os.makedirs(hooks_dir, exist_ok=True)
+                with open(os.path.join(hooks_dir, cwd.replace("/", "-") + ".json"), "w") as f:
+                    json.dump(obj, f)
+            except Exception:
+                pass
+        if event in ("Notification", "Stop"):
+            try:
+                body = json.dumps({
+                    "event": event,
+                    "session_id": obj.get("session_id", ""),
+                    "cwd": cwd or "",
+                    "message": obj.get("message", ""),
+                    "last": obj.get("last_assistant_message", ""),
+                }).encode()
+                req = urllib.request.Request(
+                    "http://127.0.0.1:\(port)/internal/attention", data=body,
+                    headers={"Content-Type": "application/json", "x-helm-token": "\(token)"})
+                urllib.request.urlopen(req, timeout=3)
+            except Exception:
+                pass
         sys.exit(0)
         """
     }
 
-    private static var settingsContents: String {
+    private static func settingsContents() -> String {
         // Single-quote the script path so spaces ("Application Support") survive.
         let command = "python3 '\(scriptURL.path)'"
         return """
@@ -71,6 +88,7 @@ enum HookBridge {
           "hooks": {
             "SessionStart": [{ "hooks": [{ "type": "command", "command": "\(command)" }] }],
             "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "\(command)" }] }],
+            "Notification": [{ "hooks": [{ "type": "command", "command": "\(command)" }] }],
             "Stop": [{ "hooks": [{ "type": "command", "command": "\(command)" }] }]
           }
         }

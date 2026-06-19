@@ -5,9 +5,53 @@ import HelmCore
 struct SettingsView: View {
     @Environment(AppState.self) private var app
     @State private var claudePathField = ""
+    @State private var remoteOn = false
 
     var body: some View {
         Form {
+            Section("Remote access (phone)") {
+                Toggle("Allow control from my phone", isOn: $remoteOn)
+                    .onChange(of: remoteOn) { _, on in on ? app.enableRemote() : app.disableRemote() }
+
+                if app.remoteRunning {
+                    LabeledContent("Pairing code") {
+                        Text(app.remoteToken)
+                            .font(.title3.monospaced().bold()).foregroundStyle(Theme.accent)
+                            .textSelection(.enabled)
+                    }
+                    if app.remoteURLs.isEmpty {
+                        Text("Resolving address…").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(app.remoteURLs, id: \.self) { url in
+                            Text(url).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+
+                    if let payload = app.remotePairingURL, let qr = QRCode.image(payload) {
+                        HStack {
+                            Spacer()
+                            VStack(spacing: 6) {
+                                Image(nsImage: qr)
+                                    .interpolation(.none).resizable()
+                                    .frame(width: 190, height: 190)
+                                    .padding(8)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(.white))
+                                Text("Scan to open & pair automatically")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    Text("On your phone: open the public URL above in Safari, tap “Visit Site” on ngrok's warning page, enter the pairing code, then Share → Add to Home Screen. Works from anywhere (cellular too) over HTTPS.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Turn on to control your sessions from your phone — Helm exposes a public HTTPS URL via ngrok.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
             Section("Claude CLI") {
                 HStack {
                     Text("Status")
@@ -47,8 +91,8 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 320)
+        .frame(width: 560, height: 460)
         .background(Theme.bg)
-        .onAppear { claudePathField = app.claudePath ?? "" }
+        .onAppear { claudePathField = app.claudePath ?? ""; remoteOn = app.remoteRunning }
     }
 }

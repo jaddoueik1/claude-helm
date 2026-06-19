@@ -12,6 +12,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.2.0"),
+        .package(url: "https://github.com/httpswift/swifter", from: "1.5.0"),
     ],
     targets: [
         // Pure logic + models. No SwiftUI/AppKit so it stays unit-testable.
@@ -25,6 +26,7 @@ let package = Package(
             dependencies: [
                 "HelmCore",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
+                .product(name: "Swifter", package: "swifter"),
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

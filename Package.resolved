@@ -1,5 +1,5 @@
 {
-  "originHash" : "60c9fada36479fe4b6a5594f7e7d04c1f4f220951fa548e86b3a761d357cf2f6",
+  "originHash" : "2066220d45396fc989cdda833275f9f5bfa815c3290d3c4a6876827af735476c",
   "pins" : [
     {
       "identity" : "swift-argument-parser",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "6a52f3251125d74daf04fcbd5e6f08a75d074382",
         "version" : "1.8.2"
+      }
+    },
+    {
+      "identity" : "swifter",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/httpswift/swifter",
+      "state" : {
+        "revision" : "9483a5d459b45c3ffd059f7b55f9638e268632fd",
+        "version" : "1.5.0"
       }
     },
     {
