@@ -11,8 +11,9 @@ struct WhisperTranscriber: Transcribing {
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: cliPath)
-                // -nt: no timestamps, -otxt off (we read stdout), -l en, -np: no prints
-                p.arguments = ["-m", modelPath, "-f", wavPath, "-nt", "-l", "en", "-np"]
+                // -nt: no timestamps, -l en, -np: no prints, -nf: no temperature
+                // fallback (cuts hallucinations like "I'll see you later" on quiet clips).
+                p.arguments = ["-m", modelPath, "-f", wavPath, "-nt", "-l", "en", "-np", "-nf"]
                 let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
                 do { try p.run() } catch { cont.resume(returning: ""); return }
                 let data = out.fileHandleForReading.readDataToEndOfFile()

@@ -119,10 +119,16 @@ final class VoiceController {
     /// Maximum back-and-forth turns in one wake-triggered conversation.
     private let maxConversationTurns = 6
 
-    /// A wake word fired: chime, then run a keep-listening conversation. After
-    /// the first turn no wake word is needed — Helm keeps the mic open until the
-    /// user stops following up (or the turn cap is hit).
-    private func onWake() async {
+    /// Manually start a conversation (push-to-talk) — same as the wake word but
+    /// triggered by a button/menu, so it's reliable regardless of wake detection.
+    func startConversation() { Task { await runConversation() } }
+
+    private func onWake() async { await runConversation() }
+
+    /// Chime, then run a keep-listening conversation. After the first turn no wake
+    /// word is needed — Helm keeps the mic open until the user stops following up
+    /// (or the turn cap is hit).
+    private func runConversation() async {
         guard state == .idle else { return }
         NSSound(named: "Pop")?.play()    // audible "I'm listening"
         // Wake detection is OFF for the whole conversation so the loop doesn't

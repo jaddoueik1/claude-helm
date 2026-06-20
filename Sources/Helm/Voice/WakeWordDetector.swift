@@ -28,7 +28,9 @@ final class WakeWordDetector {
         if window.count > maxLen { window.removeFirst(window.count - maxLen) }
         let ready = window.count >= sampleRate * 3 / 2 && hadVoice && !checking
         let snapshot = ready ? window : []
-        if ready { checking = true; window.removeAll(); hadVoice = false }
+        // Keep the last ~0.5s as overlap so a phrase straddling the window
+        // boundary ("hey…helm") is still captured whole next time.
+        if ready { checking = true; window = Array(window.suffix(sampleRate / 2)); hadVoice = false }
         lock.unlock()
         guard ready else { return }
 

@@ -97,6 +97,10 @@ struct SettingsView: View {
                 ))
 
                 if app.voice.state != .off {
+                    Button("🎙  Talk to Helm") { app.voice.startConversation() }
+                        .disabled(app.voice.state != .idle)
+                    Text("Reliable trigger if the wake word doesn't catch — click, then speak.")
+                        .font(.caption).foregroundStyle(.secondary)
                     LabeledContent("Status") {
                         Text(app.voice.state.rawValue).foregroundStyle(.secondary)
                     }
