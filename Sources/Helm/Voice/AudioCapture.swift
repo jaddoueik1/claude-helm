@@ -20,6 +20,7 @@ final class AudioCapture {
     private var recorded: [Int16] = []
     private var silenceFrames = 0
     private var voicedFrames = 0
+    private var initialSilenceTimeout: Double = 8.0
     private var utteranceCont: CheckedContinuation<[Int16], Never>?
 
     /// dBFS-ish energy threshold (RMS of Int16). Tunable.
@@ -56,7 +57,12 @@ final class AudioCapture {
     }
 
     /// Records until silence; returns the captured 16 kHz samples.
-    func recordUtterance() async -> [Int16] {
+    ///
+    /// `initialSilenceTimeout` ends the recording (returning `[]`) if no voiced
+    /// frame arrives within that many seconds — so a conversational follow-up
+    /// loop stops when the user doesn't speak. Once speech starts, the existing
+    /// trailing-silence behavior takes over.
+    func recordUtterance(initialSilenceTimeout: Double = 8.0) async -> [Int16] {
         await withCheckedContinuation { cont in
             lock.lock()
             // Guard against a double-call orphaning the prior continuation.
@@ -66,6 +72,7 @@ final class AudioCapture {
                 return
             }
             recorded.removeAll(); silenceFrames = 0; voicedFrames = 0
+            self.initialSilenceTimeout = initialSilenceTimeout
             recording = true; utteranceCont = cont
             lock.unlock()
         }
@@ -95,14 +102,23 @@ final class AudioCapture {
 
         lock.lock()
         if recording {
+            // Append every frame while recording (including pre-voice frames) so
+            // `recorded.count` measures elapsed time even before the first word.
             recorded.append(contentsOf: samples)
             if rms > voiceThreshold { voicedFrames += 1; silenceFrames = 0 }
             else if voicedFrames > 0 { silenceFrames += 1 }
+            // No-speech pre-roll timeout: no voiced frame within the window → end
+            // the turn (caller treats the empty result as "no follow-up").
+            let preRollTimedOut = voicedFrames == 0
+                && recorded.count > Int(targetRate * initialSilenceTimeout)
             let done = (silenceFrames >= silenceTimeoutFrames && voicedFrames > 0)
+                || preRollTimedOut
                 || recorded.count > Int(targetRate) * 20   // 20s hard cap
             if done {
                 recording = false
-                let result = recorded
+                // On a pure no-speech timeout, return nothing so callers see an
+                // empty turn (rather than transcribing several seconds of noise).
+                let result = preRollTimedOut ? [] : recorded
                 let cont = utteranceCont; utteranceCont = nil
                 lock.unlock()
                 cont?.resume(returning: result)

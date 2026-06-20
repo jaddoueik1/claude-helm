@@ -1,6 +1,7 @@
 // Sources/Helm/Voice/VoiceController.swift
 import Foundation
 import Observation
+import AppKit
 import HelmCore
 
 /// The voice-control pipeline: wake-word spotting → STT → intent parsing →
@@ -85,75 +86,109 @@ final class VoiceController {
         if let path = app?.activeTranscriptPath() { speaker?.start(transcriptPath: path) }
     }
 
+    /// Maximum back-and-forth turns in one wake-triggered conversation.
+    private let maxConversationTurns = 6
+
+    /// A wake word fired: chime, then run a keep-listening conversation. After
+    /// the first turn no wake word is needed — Helm keeps the mic open until the
+    /// user stops following up (or the turn cap is hit).
     private func onWake() async {
         guard state == .idle else { return }
-        synth?.cancel()                 // barge-in
-        // Stop feeding the wake detector while we capture the utterance.
+        NSSound(named: "Pop")?.play()    // audible "I'm listening"
+        // Wake detection is OFF for the whole conversation so the loop doesn't
+        // re-trigger itself; re-installed once on exit.
         capture.setWakeSink(nil)
-        state = .listening
-        let samples = await capture.recordUtterance()
-        state = .transcribing
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("helm-utt-\(UUID().uuidString).wav")
-        WavFile.write(samples: samples, sampleRate: 16000, to: url)
-        let text = await (transcriber?.transcribe(wavPath: url.path) ?? "")
-        try? FileManager.default.removeItem(at: url)
-        lastHeard = text
-        guard !text.isEmpty else { state = .idle; installWakeSink(); return }
-        state = .working
-        let voiceIntent = await (intent?.parse(text) ?? IntentGrammar.parse(text))
-        await route(voiceIntent)
+
+        var firstTurn = true
+        for _ in 0..<maxConversationTurns {
+            synth?.cancel()              // stop any prior speech / barge-in
+            state = .listening
+            let samples = await capture.recordUtterance(initialSilenceTimeout: firstTurn ? 8.0 : 6.0)
+            // Too short to be speech → no follow-up; end the conversation.
+            if samples.count < 16000 / 2 { break }
+
+            state = .transcribing
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("helm-utt-\(UUID().uuidString).wav")
+            WavFile.write(samples: samples, sampleRate: 16000, to: url)
+            let text = await (transcriber?.transcribe(wavPath: url.path) ?? "")
+            try? FileManager.default.removeItem(at: url)
+            lastHeard = text
+            if text.isEmpty { break }
+
+            state = .working
+            let voiceIntent = await (intent?.parse(text) ?? IntentGrammar.parse(text))
+            let (ok, detail) = route(voiceIntent)
+
+            // Speak the acknowledgment and WAIT for it to finish, so the mic on
+            // the next turn doesn't capture Helm's own voice.
+            let ack = VoiceAck.confirm(voiceIntent, ok: ok, detail: detail)
+            if !ack.isEmpty {
+                state = .speaking
+                await synth?.speak(ack)
+            }
+            firstTurn = false
+        }
+
         state = .idle
-        installWakeSink()               // resume wake detection
+        installWakeSink()                // resume wake detection
     }
 
-    private func route(_ intent: VoiceIntent) async {
-        guard let app else { return }
+    /// Executes `intent`, returning whether it succeeded and an optional detail
+    /// message (used by `VoiceAck` for some failures).
+    @discardableResult
+    private func route(_ intent: VoiceIntent) -> (ok: Bool, detail: String) {
+        guard let app else { return (false, "") }
         switch intent {
         case .none:
-            break
+            return (false, "")
         case .app(let cmd):
-            await runApp(cmd, app: app)
+            return runApp(cmd, app: app)
         case .prompt(let text):
-            if let io = app.activeSessionIO() { io.writeRemote(text + "\r") }
-            else { statusMessage = "No active session — say 'chat with Oscar'." }
+            if let io = app.activeSessionIO() { io.writeRemote(text + "\r"); return (true, "") }
+            return (false, "")
         case .answer(let answer):
             let output = app.activeRecentOutput()
             if let st = PromptStateDetector.detect(output),
                let seq = AnswerKeys.sequence(for: answer, in: st),
                let io = app.activeSessionIO() {
                 io.writeRemote(seq)
-            } else {
-                statusMessage = "I don't see a question to answer."
+                return (true, "")
             }
+            return (false, "")
         }
     }
 
-    private func runApp(_ cmd: AppCommand, app: AppState) async {
+    private func runApp(_ cmd: AppCommand, app: AppState) -> (ok: Bool, detail: String) {
         switch cmd {
         case .newSpace(let name):
-            _ = app.remoteCreateSpace(name: name, symbol: nil)
+            return (app.remoteCreateSpace(name: name, symbol: nil), "")
         case .addProject(let path):
             // Add to the currently selected space if any; report otherwise.
-            if let spaceID = app.selectedSpaceID() { _ = app.remoteAddProject(spaceID: spaceID, path: path, name: nil) }
-            else { statusMessage = "Open a space first." }
+            guard let spaceID = app.selectedSpaceID() else { return (false, "Open a space first.") }
+            let added = app.remoteAddProject(spaceID: spaceID, path: path, name: nil)
+            return (added, added ? "" : "I couldn't find that folder.")
         case .openProject(let name):
-            if let p = app.findProject(named: name) { app.select(project: p); startSpeakingActiveTranscript() }
-            else { statusMessage = "No project named \(name)." }
+            if let p = app.findProject(named: name) {
+                app.select(project: p); startSpeakingActiveTranscript(); return (true, "")
+            }
+            return (false, "")
         case .openSpace(let name):
-            if let id = app.findSpaceID(named: name) { app.selection = .space(id) }
-            else { statusMessage = "No space named \(name)." }
+            if let id = app.findSpaceID(named: name) { app.selection = .space(id); return (true, "") }
+            return (false, "")
         case .openDashboard:
-            app.selection = .dashboard
+            app.selection = .dashboard; return (true, "")
         case .openOscar:
-            app.selectAssistant(); startSpeakingActiveTranscript()
+            app.selectAssistant(); startSpeakingActiveTranscript(); return (true, "")
         case .startSession:
-            if let p = app.selectedProject { app.startNewSession(project: p); startSpeakingActiveTranscript() }
-            else { statusMessage = "Open a project first." }
+            if let p = app.selectedProject {
+                app.startNewSession(project: p); startSpeakingActiveTranscript(); return (true, "")
+            }
+            return (false, "")
         case .stopReading:
-            synth?.cancel()
+            synth?.cancel(); return (true, "")
         case .repeatLast:
-            speaker?.repeatLast()
+            speaker?.repeatLast(); return (true, "")
         }
     }
 }

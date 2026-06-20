@@ -36,10 +36,12 @@ enum VoiceModels {
     }
 
     static var whisperCLI: String? { executable("whisper-cli") ?? executable("whisper-cpp") }
-    static var piperCLI: String? { executable("piper") }
+    /// TTS command: Piper if present, else the Kokoro shim (`voice/tts`) we install.
+    static var piperCLI: String? { executable("piper") ?? executable("tts") }
     static var whisperModel: String? { model("ggml-large-v3-turbo.bin") }
     static var whisperTinyModel: String? { model("ggml-tiny.en.bin") }
-    static var piperVoice: String? { model("en_US-amy-medium.onnx") }
+    /// TTS voice model (the shim ignores the path; Piper would use it).
+    static var piperVoice: String? { model("kokoro-v1.0.onnx") ?? model("en_US-amy-medium.onnx") }
 
     static func ollamaReachable() async -> Bool {
         var req = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/tags")!)
