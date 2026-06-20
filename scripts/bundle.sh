@@ -53,8 +53,6 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>NSPrincipalClass</key>        <string>NSApplication</string>
     <key>NSHighResolutionCapable</key> <true/>
     <key>LSApplicationCategoryType</key> <string>public.app-category.developer-tools</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Helm uses the microphone for hands-free voice control.</string>
 </dict>
 </plist>
 PLIST

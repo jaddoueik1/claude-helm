@@ -90,9 +90,6 @@ final class AppState {
 
     private var watchers: [UUID: TranscriptWatcher] = [:]
 
-    /// Lazily-created voice-control pipeline (see `voice`).
-    private var _voice: VoiceController?
-
     init() {
         let store = WorkspaceStore()
         self.workspace = store
@@ -436,54 +433,6 @@ final class AppState {
         select(project: p)
         let live = sessions.runningSessions(forProject: Self.assistantID).contains { $0.state == .running }
         if !live { startNewSession(project: p) }
-    }
-
-    // MARK: - Voice control
-
-    /// Lazily-created voice-control pipeline, wired to this app state.
-    var voice: VoiceController {
-        if let v = _voice { return v }
-        let v = VoiceController(app: self)
-        _voice = v
-        return v
-    }
-
-    /// The SessionIO for the currently selected project's active terminal, if any.
-    func activeSessionIO() -> SessionIO? {
-        guard let project = selectedProject,
-              let tabID = selectedTerminal[project.id] else { return nil }
-        return terminals.sessionIO(for: tabID)
-    }
-
-    /// Recent terminal output of the active session (ANSI-stripped) for prompt detection.
-    func activeRecentOutput() -> String {
-        activeSessionIO()?.recentText() ?? ""
-    }
-
-    /// The uuidString of the "current" space — the selected space, or the space
-    /// owning the selected project. (String form for `remoteAddProject`.)
-    func selectedSpaceID() -> String? {
-        if case .space(let id) = selection { return id.uuidString }
-        if let p = selectedProject, let s = space(forProjectID: p.id) { return s.id.uuidString }
-        return nil
-    }
-
-    /// Finds a project by (case-insensitive) name across all spaces.
-    func findProject(named name: String) -> Project? {
-        let n = name.lowercased()
-        return workspace.spaces.flatMap { $0.projects }.first { $0.name.lowercased() == n }
-    }
-
-    /// Finds a space id by (case-insensitive) name, for navigation.
-    func findSpaceID(named name: String) -> UUID? {
-        let n = name.lowercased()
-        return workspace.spaces.first { $0.name.lowercased() == n }?.id
-    }
-
-    /// Path to the active session's transcript `<sessionID>.jsonl`, for read-aloud.
-    func activeTranscriptPath() -> String? {
-        guard let project = selectedProject, let tabID = selectedTerminal[project.id] else { return nil }
-        return project.transcriptDirectory.appendingPathComponent("\(tabID).jsonl").path
     }
 
     // MARK: - Sessions

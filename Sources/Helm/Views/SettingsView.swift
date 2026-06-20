@@ -6,11 +6,6 @@ struct SettingsView: View {
     @Environment(AppState.self) private var app
     @State private var claudePathField = ""
     @State private var remoteOn = false
-    // Voice component availability — computed OFF the main thread (these spawn
-    // `which`), never inside `body`, which would re-enter the run loop and crash.
-    @State private var voiceWhisper = "…"
-    @State private var voiceModel = "…"
-    @State private var voiceTTS = "…"
 
     var body: some View {
         Form {
@@ -90,50 +85,6 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section("Voice control") {
-                Toggle("Enable voice control", isOn: Binding(
-                    get: { app.voice.state != .off },
-                    set: { on in on ? app.voice.enable() : app.voice.disable() }
-                ))
-
-                if app.voice.state != .off {
-                    Button("🎙  Talk to Helm") { app.voice.startConversation() }
-                        .disabled(app.voice.state != .idle)
-                    Text("Reliable trigger if the wake word doesn't catch — click, then speak.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    LabeledContent("Status") {
-                        Text(app.voice.state.rawValue).foregroundStyle(.secondary)
-                    }
-                    LabeledContent("Mic level") {
-                        ProgressView(value: Double(min(1, app.voice.micLevel / 2000)))
-                            .frame(width: 140)
-                    }
-                    if !app.voice.lastWakeHeard.isEmpty {
-                        LabeledContent("Wake heard") {
-                            Text(app.voice.lastWakeHeard).foregroundStyle(.secondary)
-                        }
-                    }
-                    if !app.voice.lastHeard.isEmpty {
-                        LabeledContent("Heard") {
-                            Text(app.voice.lastHeard).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                if !app.voice.statusMessage.isEmpty {
-                    Text(app.voice.statusMessage)
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-
-                LabeledContent("whisper.cpp", value: voiceWhisper)
-                LabeledContent("Model", value: voiceModel)
-                LabeledContent("Voice (Kokoro)", value: voiceTTS)
-                LabeledContent("Ollama", value: app.voice.ollamaAvailable ? "ok" : "off (grammar mode)")
-
-                Text("Models live in ~/Library/Application Support/Helm/voice/. STT via whisper-cli, TTS via the local Kokoro server, intent via Ollama (optional).")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
             Section("Storage") {
                 LabeledContent("Workspace file", value: WorkspaceStore.defaultFileURL().path)
                 LabeledContent("Transcripts", value: TranscriptPath.projectsRoot().path)
@@ -143,14 +94,5 @@ struct SettingsView: View {
         .frame(width: 560, height: 600)
         .background(Theme.bg)
         .onAppear { claudePathField = app.claudePath ?? ""; remoteOn = app.remoteRunning }
-        .task {
-            // Resolve binaries off the main thread (they spawn `which`).
-            let result = await Task.detached { () -> (String, String, String) in
-                (VoiceModels.whisperCLI == nil ? "missing" : "ok",
-                 VoiceModels.whisperModel == nil ? "missing" : "ok",
-                 VoiceModels.piperCLI == nil ? "missing (system voice)" : "ok")
-            }.value
-            voiceWhisper = result.0; voiceModel = result.1; voiceTTS = result.2
-        }
     }
 }

@@ -71,29 +71,6 @@ final class SessionIO: NSObject, LocalProcessDelegate, TerminalViewDelegate {
         process.terminate()
     }
 
-    /// Recent PTY output as text (ANSI escape codes removed), for prompt
-    /// detection / read-aloud cues. Snapshots the ring under the lock.
-    func recentText(maxBytes: Int = 8192) -> String {
-        lock.lock()
-        let bytes = Array(ring.suffix(maxBytes))
-        lock.unlock()
-        let raw = String(decoding: bytes, as: UTF8.self)
-        return Self.stripANSI(raw)
-    }
-
-    /// Removes ANSI CSI and OSC escape sequences from terminal output.
-    /// (Mirrors `HelmCore.UsageService.stripANSI`, which is module-internal.)
-    private static func stripANSI(_ string: String) -> String {
-        var result = string
-        for pattern in ["\u{1B}\\[[0-9;?]*[ -/]*[@-~]", "\u{1B}\\][^\u{07}]*\u{07}"] {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                let range = NSRange(result.startIndex..., in: result)
-                result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "")
-            }
-        }
-        return result
-    }
-
     /// Resizes the PTY to match a phone's xterm (while it's attached) so Claude's
     /// TUI reflows to the phone width instead of wrapping/garbling.
     func resize(cols: Int, rows: Int) {
