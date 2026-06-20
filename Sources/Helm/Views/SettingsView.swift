@@ -85,13 +85,44 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
+            Section("Voice control") {
+                Toggle("Enable voice control", isOn: Binding(
+                    get: { app.voice.state != .off },
+                    set: { on in on ? app.voice.enable() : app.voice.disable() }
+                ))
+
+                if app.voice.state != .off {
+                    LabeledContent("Status") {
+                        Text(app.voice.state.rawValue).foregroundStyle(.secondary)
+                    }
+                    if !app.voice.lastHeard.isEmpty {
+                        LabeledContent("Heard") {
+                            Text(app.voice.lastHeard).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if !app.voice.statusMessage.isEmpty {
+                    Text(app.voice.statusMessage)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                LabeledContent("whisper.cpp", value: VoiceModels.whisperCLI == nil ? "missing" : "ok")
+                LabeledContent("Model", value: VoiceModels.whisperModel == nil ? "missing" : "ok")
+                LabeledContent("Piper TTS", value: VoiceModels.piperCLI == nil ? "missing (uses system voice)" : "ok")
+                LabeledContent("Ollama", value: VoiceModels.ollamaReachable ? "ok" : "off (grammar mode)")
+
+                Text("Place models in ~/Library/Application Support/Helm/voice/ (ggml-large-v3-turbo.bin, ggml-tiny.en.bin, en_US-amy-medium.onnx). Install whisper-cli and piper via Homebrew.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             Section("Storage") {
                 LabeledContent("Workspace file", value: WorkspaceStore.defaultFileURL().path)
                 LabeledContent("Transcripts", value: TranscriptPath.projectsRoot().path)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 460)
+        .frame(width: 560, height: 600)
         .background(Theme.bg)
         .onAppear { claudePathField = app.claudePath ?? ""; remoteOn = app.remoteRunning }
     }
