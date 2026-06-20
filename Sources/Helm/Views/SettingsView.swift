@@ -110,7 +110,7 @@ struct SettingsView: View {
                 LabeledContent("whisper.cpp", value: VoiceModels.whisperCLI == nil ? "missing" : "ok")
                 LabeledContent("Model", value: VoiceModels.whisperModel == nil ? "missing" : "ok")
                 LabeledContent("Piper TTS", value: VoiceModels.piperCLI == nil ? "missing (uses system voice)" : "ok")
-                LabeledContent("Ollama", value: VoiceModels.ollamaReachable ? "ok" : "off (grammar mode)")
+                LabeledContent("Ollama", value: app.voice.ollamaAvailable ? "ok" : "off (grammar mode)")
 
                 Text("Place models in ~/Library/Application Support/Helm/voice/ (ggml-large-v3-turbo.bin, ggml-tiny.en.bin, en_US-amy-medium.onnx). Install whisper-cli and piper via Homebrew.")
                     .font(.caption).foregroundStyle(.secondary)

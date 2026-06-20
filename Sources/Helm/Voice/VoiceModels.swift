@@ -41,14 +41,11 @@ enum VoiceModels {
     static var whisperTinyModel: String? { model("ggml-tiny.en.bin") }
     static var piperVoice: String? { model("en_US-amy-medium.onnx") }
 
-    static var ollamaReachable: Bool {
+    static func ollamaReachable() async -> Bool {
         var req = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/tags")!)
         req.timeoutInterval = 0.5
-        let sem = DispatchSemaphore(value: 0); var ok = false
-        URLSession.shared.dataTask(with: req) { _, resp, _ in
-            ok = (resp as? HTTPURLResponse)?.statusCode == 200; sem.signal()
-        }.resume()
-        _ = sem.wait(timeout: .now() + 1); return ok
+        guard let (_, resp) = try? await URLSession.shared.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 }
 

@@ -12,6 +12,10 @@ final class AudioCapture {
     private var onFrames: (([Int16], Float) -> Void)?
 
     private let lock = NSLock()
+    /// Thread-safe sink for wake-word frames, swapped under `lock`. Lets the
+    /// real-time audio thread feed the wake detector without touching any
+    /// actor-isolated state on `VoiceController`.
+    private var wakeSink: (([Int16], Float) -> Void)?
     private var recording = false
     private var recorded: [Int16] = []
     private var silenceFrames = 0
@@ -36,15 +40,31 @@ final class AudioCapture {
         try engine.start()
     }
 
+    /// Sets the thread-safe wake-word sink under `lock`. Pass `nil` to stop
+    /// feeding the wake detector (e.g. during an utterance or on disable).
+    func setWakeSink(_ sink: (([Int16], Float) -> Void)?) {
+        lock.lock(); wakeSink = sink; lock.unlock()
+    }
+
     func stop() {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        lock.lock()
+        let cont = utteranceCont; utteranceCont = nil; recording = false
+        lock.unlock()
+        cont?.resume(returning: [])
     }
 
     /// Records until silence; returns the captured 16 kHz samples.
     func recordUtterance() async -> [Int16] {
         await withCheckedContinuation { cont in
             lock.lock()
+            // Guard against a double-call orphaning the prior continuation.
+            if recording || utteranceCont != nil {
+                lock.unlock()
+                cont.resume(returning: [])
+                return
+            }
             recorded.removeAll(); silenceFrames = 0; voicedFrames = 0
             recording = true; utteranceCont = cont
             lock.unlock()
@@ -67,6 +87,11 @@ final class AudioCapture {
         let rms = rms(samples)
 
         onFrames?(samples, rms)
+
+        // Read the wake sink under the lock, then call it outside the lock so
+        // the wake detector never runs while we hold `lock`.
+        lock.lock(); let sink = wakeSink; lock.unlock()
+        sink?(samples, rms)
 
         lock.lock()
         if recording {

@@ -24,7 +24,7 @@ final class TranscriptSpeaker {
 
     @MainActor func stop() { timer?.invalidate(); timer = nil; path = nil }
 
-    func repeatLast() {
+    @MainActor func repeatLast() {
         if let lastSpoken { Task { await synthesizer.speak(lastSpoken) } }
     }
 

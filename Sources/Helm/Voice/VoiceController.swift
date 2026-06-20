@@ -14,6 +14,7 @@ final class VoiceController {
     private(set) var state: State = .off
     private(set) var lastHeard: String = ""
     private(set) var statusMessage: String = ""
+    private(set) var ollamaAvailable = false
 
     private weak var app: AppState?
     private let capture = AudioCapture()
@@ -36,7 +37,9 @@ final class VoiceController {
         let big = WhisperTranscriber(cliPath: whisper, modelPath: model)
         let tiny = VoiceModels.whisperTinyModel.map { WhisperTranscriber(cliPath: whisper, modelPath: $0) } ?? big
         transcriber = big
-        intent = OllamaIntentParser(useOllama: VoiceModels.ollamaReachable)
+        // Start in grammar mode so `intent` is never nil; the Ollama probe below
+        // upgrades it asynchronously without blocking the main thread.
+        intent = OllamaIntentParser(useOllama: false)
         let s = PiperSynthesizer(piperPath: VoiceModels.piperCLI, voicePath: VoiceModels.piperVoice)
         synth = s
         speaker = TranscriptSpeaker(synthesizer: s)
@@ -46,20 +49,33 @@ final class VoiceController {
         self.wake = wake
 
         do {
-            try capture.start { [weak self] samples, rms in
-                guard let self else { return }
-                if self.state == .idle { self.wake?.feed(samples, rms: rms) }
-            }
+            // The tap closure feeds `recordUtterance` only; it must not read any
+            // actor-isolated state on the audio thread.
+            try capture.start { _, _ in }
+            installWakeSink()      // route wake frames via the lock-safe sink
             state = .idle
-            statusMessage = VoiceModels.ollamaReachable ? "Listening — say 'Hey Helm'." :
-                "Listening (grammar mode) — say 'Hey Helm'."
+            statusMessage = "Listening (grammar mode) — say 'Hey Helm'."
             startSpeakingActiveTranscript()
+            Task {
+                self.ollamaAvailable = await VoiceModels.ollamaReachable()
+                self.intent = OllamaIntentParser(useOllama: self.ollamaAvailable)
+                self.statusMessage = self.ollamaAvailable ? "Listening — say 'Hey Helm'." :
+                    "Listening (grammar mode) — say 'Hey Helm'."
+            }
         } catch {
             statusMessage = "Mic unavailable: \(error.localizedDescription)"
         }
     }
 
+    /// Routes wake-word frames to the (lock-safe) `WakeWordDetector` via the
+    /// audio-capture sink, without capturing `self` or any actor state.
+    private func installWakeSink() {
+        let wake = self.wake
+        capture.setWakeSink { [weak wake] samples, rms in wake?.feed(samples, rms: rms) }
+    }
+
     func disable() {
+        capture.setWakeSink(nil)
         capture.stop(); synth?.cancel(); speaker?.stop()
         state = .off; statusMessage = ""
     }
@@ -72,6 +88,8 @@ final class VoiceController {
     private func onWake() async {
         guard state == .idle else { return }
         synth?.cancel()                 // barge-in
+        // Stop feeding the wake detector while we capture the utterance.
+        capture.setWakeSink(nil)
         state = .listening
         let samples = await capture.recordUtterance()
         state = .transcribing
@@ -81,11 +99,12 @@ final class VoiceController {
         let text = await (transcriber?.transcribe(wavPath: url.path) ?? "")
         try? FileManager.default.removeItem(at: url)
         lastHeard = text
-        guard !text.isEmpty else { state = .idle; return }
+        guard !text.isEmpty else { state = .idle; installWakeSink(); return }
         state = .working
         let voiceIntent = await (intent?.parse(text) ?? IntentGrammar.parse(text))
         await route(voiceIntent)
         state = .idle
+        installWakeSink()               // resume wake detection
     }
 
     private func route(_ intent: VoiceIntent) async {
