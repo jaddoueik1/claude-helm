@@ -168,6 +168,18 @@ final class RemoteServer {
             return RemoteServer.http(Data("{\"sessionId\":\"\(sid)\"}".utf8), "application/json")
         }
 
+        // Start (or join) a "Chat with Oscar" assistant session in the home dir.
+        server["/api/assistant"] = { [weak self] request in
+            guard let self, self.authorized(request) else {
+                return RemoteServer.http(Data("forbidden".utf8), "text/plain", status: 403, reason: "Forbidden")
+            }
+            let sid = DispatchQueue.main.sync { self.app?.remoteStartAssistant() }
+            guard let sid else {
+                return RemoteServer.http(Data("could not start Oscar".utf8), "text/plain", status: 400, reason: "Bad Request")
+            }
+            return RemoteServer.http(Data("{\"sessionId\":\"\(sid)\"}".utf8), "application/json")
+        }
+
         // Filesystem browser (folders only) for picking a project directory.
         server["/api/browse"] = { [weak self] request in
             guard let self, self.authorized(request) else {

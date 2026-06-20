@@ -18,7 +18,7 @@ struct SidebarView: View {
                         app.selection = .dashboard
                     }
 
-                    navRow(title: "Assistant", systemImage: "sparkles",
+                    navRow(title: "Chat with Oscar", systemImage: "bubble.left.and.bubble.right.fill",
                            selected: app.selection == .project(AppState.assistantID)) {
                         app.selectAssistant()
                     }

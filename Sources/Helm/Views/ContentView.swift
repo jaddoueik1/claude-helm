@@ -22,7 +22,10 @@ struct ContentView: View {
                         ContentUnavailableView("Space not found", systemImage: "questionmark.folder")
                     }
                 case .project(let id):
-                    if let project = app.workspace.project(withID: id) {
+                    if id == AppState.assistantID {
+                        ProjectDetailView(project: app.assistantProject)
+                            .id(id)
+                    } else if let project = app.workspace.project(withID: id) {
                         ProjectDetailView(project: project)
                             .id(project.id)
                     } else {
