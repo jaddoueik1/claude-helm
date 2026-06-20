@@ -8,21 +8,27 @@ final class WakeWordDetector {
     private var window: [Int16] = []
     private let lock = NSLock()
     private var checking = false
+    private var hadVoice = false
     var onWake: (() -> Void)?
+    /// Reports what each wake window transcribed to (for diagnostics in Settings).
+    var onHeard: ((String) -> Void)?
     private let voiceThreshold: Float = 500
 
     init(transcriber: Transcribing) { self.transcriber = transcriber }
 
-    /// Feed frames from AudioCapture. Keeps ~1.5s of recent audio; when a voiced
-    /// window fills, checks it for the wake phrase.
+    /// Feed frames from AudioCapture. Buffers ~2s; whenever ≥1.5s of audio that
+    /// contained speech has accumulated, transcribes it and checks for the phrase.
+    /// (Triggering on "window-had-voice" rather than a precise silence moment is
+    /// far more reliable across noise levels.)
     func feed(_ samples: [Int16], rms: Float) {
         lock.lock()
         window.append(contentsOf: samples)
+        if rms > voiceThreshold { hadVoice = true }
         let maxLen = sampleRate * 2
         if window.count > maxLen { window.removeFirst(window.count - maxLen) }
-        let ready = window.count >= sampleRate * 1 && rms < voiceThreshold && !checking
+        let ready = window.count >= sampleRate * 3 / 2 && hadVoice && !checking
         let snapshot = ready ? window : []
-        if ready { checking = true; window.removeAll() }
+        if ready { checking = true; window.removeAll(); hadVoice = false }
         lock.unlock()
         guard ready else { return }
 
@@ -34,7 +40,11 @@ final class WakeWordDetector {
             let text = await self.transcriber.transcribe(wavPath: url.path).lowercased()
             try? FileManager.default.removeItem(at: url)
             self.lock.lock(); self.checking = false; self.lock.unlock()
-            if Self.isWake(text) { await MainActor.run { self.onWake?() } }
+            let matched = Self.isWake(text)
+            await MainActor.run {
+                self.onHeard?(text.isEmpty ? "(silence)" : text)
+                if matched { self.onWake?() }
+            }
         }
     }
 

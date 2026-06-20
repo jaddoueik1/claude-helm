@@ -22,6 +22,11 @@ final class AudioCapture {
     private var voicedFrames = 0
     private var initialSilenceTimeout: Double = 8.0
     private var utteranceCont: CheckedContinuation<[Int16], Never>?
+    /// Most recent input RMS (for the Settings mic-level meter / diagnostics).
+    private var _level: Float = 0
+
+    /// Thread-safe current input level (RMS of the last buffer). 0 = silence/no mic.
+    func currentLevel() -> Float { lock.lock(); defer { lock.unlock() }; return _level }
 
     /// dBFS-ish energy threshold (RMS of Int16). Tunable.
     private let voiceThreshold: Float = 500
@@ -97,7 +102,7 @@ final class AudioCapture {
 
         // Read the wake sink under the lock, then call it outside the lock so
         // the wake detector never runs while we hold `lock`.
-        lock.lock(); let sink = wakeSink; lock.unlock()
+        lock.lock(); let sink = wakeSink; _level = rms; lock.unlock()
         sink?(samples, rms)
 
         lock.lock()

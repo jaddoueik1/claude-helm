@@ -2,6 +2,7 @@
 import Foundation
 import Observation
 import AppKit
+import AVFoundation
 import HelmCore
 
 /// The voice-control pipeline: wake-word spotting → STT → intent parsing →
@@ -11,11 +12,15 @@ import HelmCore
 @MainActor
 @Observable
 final class VoiceController {
-    enum State: String { case off, idle, listening, transcribing, working, speaking }
+    enum State: String { case off, starting, idle, listening, transcribing, working, speaking }
     private(set) var state: State = .off
     private(set) var lastHeard: String = ""
     private(set) var statusMessage: String = ""
     private(set) var ollamaAvailable = false
+    /// Live input level (RMS) for the Settings mic meter — moves when the mic hears you.
+    private(set) var micLevel: Float = 0
+    /// What the wake detector last transcribed (diagnostic: shows if it hears "hey helm").
+    private(set) var lastWakeHeard: String = ""
 
     private weak var app: AppState?
     private let capture = AudioCapture()
@@ -24,6 +29,7 @@ final class VoiceController {
     private var intent: IntentParsing?
     private var synth: (Synthesizing)?
     private var speaker: TranscriptSpeaker?
+    private var levelTimer: Timer?
 
     init(app: AppState) { self.app = app }
 
@@ -47,24 +53,47 @@ final class VoiceController {
 
         let wake = WakeWordDetector(transcriber: tiny)
         wake.onWake = { [weak self] in Task { await self?.onWake() } }
+        wake.onHeard = { [weak self] heard in self?.lastWakeHeard = heard }   // called on MainActor
         self.wake = wake
 
-        do {
-            // The tap closure feeds `recordUtterance` only; it must not read any
-            // actor-isolated state on the audio thread.
-            try capture.start { _, _ in }
-            installWakeSink()      // route wake frames via the lock-safe sink
-            state = .idle
-            statusMessage = "Listening (grammar mode) — say 'Hey Helm'."
-            startSpeakingActiveTranscript()
-            Task {
+        // Request microphone access (fires the system prompt on first use), then
+        // start capturing. Without this the engine can silently get no audio.
+        state = .starting
+        statusMessage = "Requesting microphone access…"
+        Task {
+            let granted = await AVCaptureDevice.requestAccess(for: .audio)
+            guard granted else {
+                self.state = .off
+                self.statusMessage = "Microphone access is off. Enable Helm in System Settings → Privacy & Security → Microphone, then toggle this back on."
+                return
+            }
+            do {
+                // The tap closure feeds `recordUtterance` only; it must not read
+                // any actor-isolated state on the audio thread.
+                try self.capture.start { _, _ in }
+                self.installWakeSink()        // route wake frames via the lock-safe sink
+                self.startLevelMeter()
+                self.state = .idle
+                self.statusMessage = "Listening — say 'Hey Helm'."
+                self.startSpeakingActiveTranscript()
                 self.ollamaAvailable = await VoiceModels.ollamaReachable()
                 self.intent = OllamaIntentParser(useOllama: self.ollamaAvailable)
-                self.statusMessage = self.ollamaAvailable ? "Listening — say 'Hey Helm'." :
-                    "Listening (grammar mode) — say 'Hey Helm'."
+                if !self.ollamaAvailable {
+                    self.statusMessage = "Listening (grammar mode) — say 'Hey Helm'."
+                }
+            } catch {
+                self.state = .off
+                self.statusMessage = "Mic unavailable: \(error.localizedDescription)"
             }
-        } catch {
-            statusMessage = "Mic unavailable: \(error.localizedDescription)"
+        }
+    }
+
+    /// Polls the capture level so the Settings meter shows live mic activity.
+    private func startLevelMeter() {
+        levelTimer?.invalidate()
+        levelTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.micLevel = self.capture.currentLevel()
         }
     }
 
@@ -76,9 +105,10 @@ final class VoiceController {
     }
 
     func disable() {
+        levelTimer?.invalidate(); levelTimer = nil
         capture.setWakeSink(nil)
         capture.stop(); synth?.cancel(); speaker?.stop()
-        state = .off; statusMessage = ""
+        state = .off; statusMessage = ""; micLevel = 0
     }
 
     /// Call when the active session changes so read-aloud follows it.

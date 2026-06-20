@@ -95,6 +95,15 @@ struct SettingsView: View {
                     LabeledContent("Status") {
                         Text(app.voice.state.rawValue).foregroundStyle(.secondary)
                     }
+                    LabeledContent("Mic level") {
+                        ProgressView(value: Double(min(1, app.voice.micLevel / 2000)))
+                            .frame(width: 140)
+                    }
+                    if !app.voice.lastWakeHeard.isEmpty {
+                        LabeledContent("Wake heard") {
+                            Text(app.voice.lastWakeHeard).foregroundStyle(.secondary)
+                        }
+                    }
                     if !app.voice.lastHeard.isEmpty {
                         LabeledContent("Heard") {
                             Text(app.voice.lastHeard).foregroundStyle(.secondary)
