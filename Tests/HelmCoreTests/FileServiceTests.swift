@@ -66,4 +66,16 @@ final class FileServiceTests: XCTestCase {
         let writeEscape = await FileService.write(root: root, rel: "../escape", content: "x")
         XCTAssertFalse(writeEscape.ok)
     }
+
+    func testSymlinkEscapeBlocked() async throws {
+        let root = try tmpRoot()
+        let outside = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root)
+                try? FileManager.default.removeItem(atPath: outside) }
+        try "secret".write(toFile: "\(outside)/secret.txt", atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(atPath: "\(root)/link", withDestinationPath: outside)
+        let r = await FileService.read(root: root, rel: "link/secret.txt")
+        XCTAssertFalse(r.ok)
+        XCTAssertEqual(r.content, "")
+    }
 }
