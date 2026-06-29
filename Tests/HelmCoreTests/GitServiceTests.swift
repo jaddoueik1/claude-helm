@@ -57,6 +57,19 @@ final class GitServiceTests: XCTestCase {
         XCTAssertFalse(branches[1].isCurrent)
     }
 
+    func testParseLogSplitsFields() {
+        // Fields separated by US (0x1f) so subjects may contain spaces/tabs safely.
+        let us = "\u{1f}"
+        let output = "abc123def\(us)abc123\(us)Ada\(us)2026-06-29\(us)Add login screen\n"
+        let commits = GitService.parseLog(output)
+        XCTAssertEqual(commits.count, 1)
+        XCTAssertEqual(commits[0].sha, "abc123def")
+        XCTAssertEqual(commits[0].shortSha, "abc123")
+        XCTAssertEqual(commits[0].author, "Ada")
+        XCTAssertEqual(commits[0].date, "2026-06-29")
+        XCTAssertEqual(commits[0].subject, "Add login screen")
+    }
+
     func testRealRepoRoundTrip() throws {
         // Create a throwaway repo and confirm status reads back.
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())

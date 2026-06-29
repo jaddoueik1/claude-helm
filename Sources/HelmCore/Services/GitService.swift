@@ -52,6 +52,18 @@ public enum GitService {
         return result
     }
 
+    /// Parses `git log --format=%H%x1f%h%x1f%an%x1f%ad%x1f%s` (US-separated fields).
+    static func parseLog(_ output: String) -> [GitCommit] {
+        let us = "\u{1f}"
+        var result: [GitCommit] = []
+        for raw in output.split(separator: "\n", omittingEmptySubsequences: true) {
+            let f = String(raw).components(separatedBy: us)
+            guard f.count == 5 else { continue }
+            result.append(GitCommit(sha: f[0], shortSha: f[1], author: f[2], date: f[3], subject: f[4]))
+        }
+        return result
+    }
+
     /// Parses `git status --porcelain=v1 -b` output.
     static func parseStatus(_ output: String) -> GitStatus {
         var branch: String?
