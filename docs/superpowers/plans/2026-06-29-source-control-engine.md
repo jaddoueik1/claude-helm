@@ -10,7 +10,11 @@
 
 **Plan scope note:** This is **Plan 1 of 6** for the Full Source Control spec (`docs/superpowers/specs/2026-06-29-full-source-control-design.md`). Plans 2–6 (macOS native panel, macOS PWA, Windows native, Windows PWA, AI commit message) consume the API defined here.
 
-**Deviation from spec (intentional, YAGNI):** `GitBranch` carries only `name` + `isCurrent`. Per-branch `upstream`/`ahead`/`behind` are dropped — the branch list exists for switching, and the *current* branch's ahead/behind already comes from `GitStatus`.
+**Deviations from spec (intentional, YAGNI — recorded for the later UI plans):**
+- `GitBranch` carries only `name` + `isCurrent`. Per-branch `upstream`/`ahead`/`behind` are dropped — the branch list exists for switching, and the *current* branch's ahead/behind already comes from `GitStatus`.
+- Stash **`apply` is not implemented**; only `pop` (= apply + drop). UI plans must not offer an "apply" button expecting an engine function.
+- `GitStash` is `index` + `message` only (the spec's optional `branch?` is dropped).
+- `GitOpResult.stdout`/`stderr` are non-optional, defaulting to `""` (spec marked them optional).
 
 **Wire contract (decided here, binds Plans 3–5): git JSON is `snake_case` on every layer** — the Tauri/`api.ts` boundary, the macOS PWA routes, and the Windows PWA routes. This matches the existing `api.ts` git types (`status_code`, `is_repository`) and the existing Rust `GitStatus` serialization, so the Rust structs serialize correctly **as-is with no `#[serde(rename_all)]`**, the macOS PWA routes (Plan 3) must emit snake_case git keys by hand, and the shared PWA JS reads snake_case (`c.short_sha`, `b.is_current`). The engine structs are internal types; this contract governs only how the route/command layers in later plans expose them.
 
