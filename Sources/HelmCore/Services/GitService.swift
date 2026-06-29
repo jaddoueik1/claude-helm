@@ -38,6 +38,20 @@ public enum GitService {
         return parseStatus(result.stdout)
     }
 
+    /// Parses `git branch --format=%(HEAD)%09%(refname:short)`.
+    /// `%(HEAD)` is "*" for the current branch, a space otherwise; `%09` is a tab.
+    static func parseBranches(_ output: String) -> [GitBranch] {
+        var result: [GitBranch] = []
+        for raw in output.split(separator: "\n", omittingEmptySubsequences: true) {
+            let parts = raw.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2 else { continue }
+            let name = parts[1].trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { continue }
+            result.append(GitBranch(name: name, isCurrent: parts[0] == "*"))
+        }
+        return result
+    }
+
     /// Parses `git status --porcelain=v1 -b` output.
     static func parseStatus(_ output: String) -> GitStatus {
         var branch: String?

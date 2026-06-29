@@ -46,6 +46,17 @@ final class GitServiceTests: XCTestCase {
         XCTAssertEqual(status.changes.first?.path, "new.txt")
     }
 
+    func testParseBranchesMarksCurrent() {
+        // Format: "%(HEAD)\t%(refname:short)" — "*" marks the checked-out branch.
+        let output = "*\tmain\n \tfeature/x\n \trelease\n"
+        let branches = GitService.parseBranches(output)
+        XCTAssertEqual(branches.count, 3)
+        XCTAssertEqual(branches[0].name, "main")
+        XCTAssertTrue(branches[0].isCurrent)
+        XCTAssertEqual(branches[1].name, "feature/x")
+        XCTAssertFalse(branches[1].isCurrent)
+    }
+
     func testRealRepoRoundTrip() throws {
         // Create a throwaway repo and confirm status reads back.
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
