@@ -51,3 +51,42 @@ public struct GitStatus: Sendable {
 
     public var changeCount: Int { changes.count }
 }
+
+/// Result of a git mutation (stage, commit, push, …). The uniform return type.
+public struct GitOpResult: Sendable, Equatable {
+    public var ok: Bool
+    public var stdout: String
+    public var stderr: String
+    public init(ok: Bool, stdout: String = "", stderr: String = "") {
+        self.ok = ok; self.stdout = stdout; self.stderr = stderr
+    }
+}
+
+/// One commit from `git log`.
+public struct GitCommit: Identifiable, Sendable, Hashable {
+    public var sha: String
+    public var shortSha: String
+    public var author: String
+    public var date: String
+    public var subject: String
+    public var id: String { sha }
+    public init(sha: String, shortSha: String, author: String, date: String, subject: String) {
+        self.sha = sha; self.shortSha = shortSha; self.author = author; self.date = date; self.subject = subject
+    }
+}
+
+/// One branch from `git branch`.
+public struct GitBranch: Identifiable, Sendable, Hashable {
+    public var name: String
+    public var isCurrent: Bool
+    public var id: String { name }
+    public init(name: String, isCurrent: Bool) { self.name = name; self.isCurrent = isCurrent }
+}
+
+/// One stash entry from `git stash list`.
+public struct GitStash: Identifiable, Sendable, Hashable {
+    public var index: Int
+    public var message: String
+    public var id: Int { index }
+    public init(index: Int, message: String) { self.index = index; self.message = message }
+}
