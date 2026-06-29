@@ -12,6 +12,8 @@
 
 **Deviation from spec (intentional, YAGNI):** `GitBranch` carries only `name` + `isCurrent`. Per-branch `upstream`/`ahead`/`behind` are dropped — the branch list exists for switching, and the *current* branch's ahead/behind already comes from `GitStatus`.
 
+**Wire contract (decided here, binds Plans 3–5): git JSON is `snake_case` on every layer** — the Tauri/`api.ts` boundary, the macOS PWA routes, and the Windows PWA routes. This matches the existing `api.ts` git types (`status_code`, `is_repository`) and the existing Rust `GitStatus` serialization, so the Rust structs serialize correctly **as-is with no `#[serde(rename_all)]`**, the macOS PWA routes (Plan 3) must emit snake_case git keys by hand, and the shared PWA JS reads snake_case (`c.short_sha`, `b.is_current`). The engine structs are internal types; this contract governs only how the route/command layers in later plans expose them.
+
 ---
 
 ## File Structure
@@ -411,13 +413,10 @@ public static func stashSave(at p: String, message: String?) async -> GitOpResul
 public static func stashPop(at p: String, index: Int) async -> GitOpResult { await run(["stash", "pop", "stash@{\(index)}"], at: p) }
 public static func stashDrop(at p: String, index: Int) async -> GitOpResult { await run(["stash", "drop", "stash@{\(index)}"], at: p) }
 
-/// Discard a single file. A tracked file is restored; an untracked file is deleted.
+/// Discard a single file. A tracked file is restored; an untracked file is removed
+/// via `git clean` (NOT FileManager) so the op routes through git on every backend.
 public static func discard(at p: String, file: String, untracked: Bool) async -> GitOpResult {
-    if untracked {
-        let url = URL(fileURLWithPath: p).appendingPathComponent(file)
-        do { try FileManager.default.removeItem(at: url); return GitOpResult(ok: true) }
-        catch { return GitOpResult(ok: false, stderr: error.localizedDescription) }
-    }
+    if untracked { return await run(["clean", "-f", "--", file], at: p) }
     return await run(["restore", "--staged", "--worktree", "--", file], at: p)
 }
 /// Restore ALL tracked changes (staged + unstaged) to HEAD. Never removes untracked files.
@@ -667,12 +666,9 @@ pub fn stash_save(path: &str, message: Option<&str>, rt: &ClaudeRuntime) -> GitO
 pub fn stash_pop(path: &str, index: i32, rt: &ClaudeRuntime) -> GitOpResult { run_op(&["stash", "pop", &format!("stash@{{{index}}}")], path, rt) }
 pub fn stash_drop(path: &str, index: i32, rt: &ClaudeRuntime) -> GitOpResult { run_op(&["stash", "drop", &format!("stash@{{{index}}}")], path, rt) }
 pub fn discard(path: &str, file: &str, untracked: bool, rt: &ClaudeRuntime) -> GitOpResult {
-    if untracked {
-        return match std::fs::remove_file(format!("{path}/{file}")) {
-            Ok(_) => GitOpResult { ok: true, ..Default::default() },
-            Err(e) => GitOpResult { ok: false, stderr: e.to_string(), ..Default::default() },
-        };
-    }
+    // Untracked files are removed via `git clean` (NOT std::fs) so the op routes
+    // through the runtime-aware git() helper and works for WSL-resident repos.
+    if untracked { return run_op(&["clean", "-f", "--", file], path, rt); }
     run_op(&["restore", "--staged", "--worktree", "--", file], path, rt)
 }
 pub fn discard_all(path: &str, rt: &ClaudeRuntime) -> GitOpResult { run_op(&["reset", "--hard", "HEAD"], path, rt) }
