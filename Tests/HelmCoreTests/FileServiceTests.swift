@@ -1,0 +1,69 @@
+import XCTest
+@testable import HelmCore
+
+final class FileServiceTests: XCTestCase {
+    private func tmpRoot() throws -> String {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("helm-fs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url.path
+    }
+
+    func testResolveInRootContainsPaths() {
+        let root = "/Users/x/proj"
+        XCTAssertEqual(FileService.resolveInRoot(root: root, rel: ""), "/Users/x/proj")
+        XCTAssertEqual(FileService.resolveInRoot(root: root, rel: "src/main.swift"), "/Users/x/proj/src/main.swift")
+        XCTAssertEqual(FileService.resolveInRoot(root: root, rel: "./a/./b"), "/Users/x/proj/a/b")
+        XCTAssertNil(FileService.resolveInRoot(root: root, rel: "../etc/passwd"))
+        XCTAssertNil(FileService.resolveInRoot(root: root, rel: "a/../../b"))
+        XCTAssertNil(FileService.resolveInRoot(root: root, rel: "/etc/passwd"))
+    }
+
+    func testWriteReadRoundTripAndListing() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let w = await FileService.write(root: root, rel: "dir/a.txt", content: "hello")
+        XCTAssertTrue(w.ok, w.stderr)
+        let r = await FileService.read(root: root, rel: "dir/a.txt")
+        XCTAssertTrue(r.ok); XCTAssertFalse(r.binary); XCTAssertFalse(r.tooLarge)
+        XCTAssertEqual(r.content, "hello")
+        XCTAssertGreaterThan(r.mtime, 0)
+        let entries = await FileService.listDir(root: root, rel: "")
+        XCTAssertTrue(entries.contains { $0.name == "dir" && $0.isDir && $0.path == "dir" })
+        let sub = await FileService.listDir(root: root, rel: "dir")
+        XCTAssertTrue(sub.contains { $0.name == "a.txt" && !$0.isDir && $0.path == "dir/a.txt" })
+    }
+
+    func testRefusesBinaryAndOversize() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try Data([0, 1, 2, 3]).write(to: URL(fileURLWithPath: "\(root)/bin"))
+        let b = await FileService.read(root: root, rel: "bin")
+        XCTAssertTrue(b.binary); XCTAssertFalse(b.ok); XCTAssertEqual(b.content, "")
+        let big = Data(repeating: 97, count: Int(FileService.maxFileBytes) + 1)
+        try big.write(to: URL(fileURLWithPath: "\(root)/big"))
+        let r = await FileService.read(root: root, rel: "big")
+        XCTAssertTrue(r.tooLarge); XCTAssertFalse(r.ok); XCTAssertEqual(r.content, "")
+    }
+
+    func testCreateRenameDeleteAndEscapeBlocked() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let mkDir = await FileService.create(root: root, rel: "newdir", kind: "dir")
+        XCTAssertTrue(mkDir.ok)
+        let mkFile = await FileService.create(root: root, rel: "newdir/f.txt", kind: "file")
+        XCTAssertTrue(mkFile.ok)
+        let mv = await FileService.rename(root: root, from: "newdir/f.txt", to: "newdir/g.txt")
+        XCTAssertTrue(mv.ok)
+        let readG = await FileService.read(root: root, rel: "newdir/g.txt")
+        XCTAssertTrue(readG.ok)
+        let del = await FileService.delete(root: root, rel: "newdir/g.txt")
+        XCTAssertTrue(del.ok)
+        let readGone = await FileService.read(root: root, rel: "newdir/g.txt")
+        XCTAssertFalse(readGone.ok)
+        let readEscape = await FileService.read(root: root, rel: "../escape")
+        XCTAssertFalse(readEscape.ok)
+        let writeEscape = await FileService.write(root: root, rel: "../escape", content: "x")
+        XCTAssertFalse(writeEscape.ok)
+    }
+}
