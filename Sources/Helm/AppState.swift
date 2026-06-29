@@ -24,13 +24,13 @@ final class AppState {
 
     enum DetailTab: String, CaseIterable, Identifiable {
         case session = "Session"
-        case diffs = "Diffs"
+        case diffs = "Source Control"
         case history = "History"
         var id: String { rawValue }
         var symbol: String {
             switch self {
             case .session: return "rectangle.split.2x1"
-            case .diffs: return "plusminus"
+            case .diffs: return "arrow.triangle.branch"
             case .history: return "clock.arrow.circlepath"
             }
         }
