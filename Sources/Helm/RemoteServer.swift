@@ -344,6 +344,12 @@ final class RemoteServer {
             guard let path = self.gitPath(body["projectId"] as? String) else {
                 return RemoteServer.http(Data("{\"ok\":false,\"stderr\":\"unknown project\"}".utf8), "application/json", status: 404, reason: "Not Found")
             }
+            if let f = body["file"] as? String, !GitArg.isSafe(f, isPath: true) {
+                return RemoteServer.http(Data("{\"ok\":false,\"stderr\":\"invalid file argument\"}".utf8), "application/json", status: 400, reason: "Bad Request")
+            }
+            if let n = body["name"] as? String, !GitArg.isSafe(n) {
+                return RemoteServer.http(Data("{\"ok\":false,\"stderr\":\"invalid branch name\"}".utf8), "application/json", status: 400, reason: "Bad Request")
+            }
             let result = RemoteServer.blocking { await op(path, body) }
             return RemoteServer.http(GitJSON.encode(result), "application/json")
         }
@@ -364,6 +370,12 @@ final class RemoteServer {
                 return RemoteServer.http(Data("{}".utf8), "application/json", status: 404, reason: "Not Found")
             }
             let file = q("file"); let staged = q("staged") == "1"; let sha = q("sha")
+            if let f = file, !f.isEmpty, !GitArg.isSafe(f, isPath: true) {
+                return RemoteServer.http(Data("{}".utf8), "application/json", status: 400, reason: "Bad Request")
+            }
+            if let s = sha, !s.isEmpty, !GitArg.isSafe(s) {
+                return RemoteServer.http(Data("{}".utf8), "application/json", status: 400, reason: "Bad Request")
+            }
             let diff: String = RemoteServer.blocking {
                 if let sha, !sha.isEmpty { return await GitService.commitDiff(at: path, sha: sha) }
                 return await GitService.diff(at: path, file: file, staged: staged)

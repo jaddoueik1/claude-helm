@@ -195,6 +195,15 @@ final class GitServiceTests: XCTestCase {
         XCTAssertTrue(sj.contains("\"is_repository\""))
     }
 
+    func testGitArgRejectsFlagSmuggling() {
+        XCTAssertTrue(GitArg.isSafe("main"))
+        XCTAssertTrue(GitArg.isSafe("feature/x"))
+        XCTAssertFalse(GitArg.isSafe("-D"))
+        XCTAssertFalse(GitArg.isSafe(""))
+        XCTAssertTrue(GitArg.isSafe("a/b.txt", isPath: true))
+        XCTAssertFalse(GitArg.isSafe("../etc/passwd", isPath: true))
+    }
+
     func testRealRepoRoundTrip() throws {
         // Create a throwaway repo and confirm status reads back.
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
