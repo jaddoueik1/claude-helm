@@ -9,15 +9,6 @@ extension AppState {
         gitStatuses[project.id] = status
     }
 
-    /// Run a git mutation, refresh status afterward, and return the result so the
-    /// caller can surface `stderr` on failure.
-    @discardableResult
-    func gitMutate(project: Project, _ op: @Sendable (String) async -> GitOpResult) async -> GitOpResult {
-        let result = await op(project.path)
-        await refreshGitStatus(project: project)
-        return result
-    }
-
     /// True if a Claude session is currently running in this project — used to
     /// warn before commits/discards that could capture or clobber in-progress edits.
     func hasRunningSession(project: Project) -> Bool {

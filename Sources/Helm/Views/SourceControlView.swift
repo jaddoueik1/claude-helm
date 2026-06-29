@@ -15,6 +15,7 @@ struct SourceControlView: View {
     @State private var errorText: String?
     @State private var busy = false
     @State private var confirm: ConfirmAction?
+    @State private var reloadToken = 0
 
     private var status: GitStatus? { app.gitStatuses[project.id] }
 
@@ -44,7 +45,7 @@ struct SourceControlView: View {
                     HStack(spacing: 0) {
                         leftColumn.frame(width: 340)
                         Divider().overlay(Theme.stroke)
-                        GitDiffPane(project: project, target: target)
+                        GitDiffPane(project: project, target: target, reloadToken: reloadToken)
                     }
                 }
             }
@@ -223,10 +224,13 @@ struct SourceControlView: View {
         branches = await GitService.branches(at: project.path)
         commits = await GitService.log(at: project.path, limit: 50)
         stashes = await GitService.stashes(at: project.path)
+        reloadToken &+= 1
     }
 
     /// Run a mutation, surface stderr on failure, then reload all panel state.
     private func mutate(_ op: @Sendable (String) async -> GitOpResult) async {
+        guard !busy else { return }
+        errorText = nil
         busy = true
         let result = await op(project.path)
         if !result.ok { errorText = result.stderr.isEmpty ? "Command failed." : result.stderr }

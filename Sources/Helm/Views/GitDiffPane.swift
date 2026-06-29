@@ -11,6 +11,7 @@ enum DiffTarget: Equatable {
 struct GitDiffPane: View {
     let project: Project
     let target: DiffTarget?
+    let reloadToken: Int
 
     @State private var diffText: String = ""
     @State private var loading = false
@@ -40,7 +41,7 @@ struct GitDiffPane: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: target) { await load() }
+        .task(id: [String(describing: target), String(reloadToken)]) { await load() }
     }
 
     private var diffLines: [String] { diffText.components(separatedBy: "\n") }
