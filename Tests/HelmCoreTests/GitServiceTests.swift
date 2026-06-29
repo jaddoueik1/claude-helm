@@ -80,6 +80,25 @@ final class GitServiceTests: XCTestCase {
         XCTAssertEqual(stashes[1].index, 2)
     }
 
+    func testStageAndCommitRoundTrip() async throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("helm-git-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let git = GitService.gitExecutable()
+        _ = ProcessRunner.run(executable: git, arguments: ["init"], currentDirectory: tmp.path)
+        _ = ProcessRunner.run(executable: git, arguments: ["config", "user.email", "t@t.dev"], currentDirectory: tmp.path)
+        _ = ProcessRunner.run(executable: git, arguments: ["config", "user.name", "Test"], currentDirectory: tmp.path)
+        try "hello".write(to: tmp.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+
+        let staged = await GitService.stageAll(at: tmp.path)
+        XCTAssertTrue(staged.ok, staged.stderr)
+        let committed = await GitService.commit(at: tmp.path, message: "init")
+        XCTAssertTrue(committed.ok, committed.stderr)
+        let status = GitService.statusSync(at: tmp.path)
+        XCTAssertTrue(status.changes.isEmpty)
+    }
+
     func testRealRepoRoundTrip() throws {
         // Create a throwaway repo and confirm status reads back.
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())

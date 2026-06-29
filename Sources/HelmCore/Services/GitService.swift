@@ -114,6 +114,23 @@ public enum GitService {
         return GitStatus(isRepository: true, branch: branch, ahead: ahead, behind: behind, changes: changes)
     }
 
+    /// Runs an arbitrary git command off-main and returns a structured result.
+    @discardableResult
+    public static func run(_ args: [String], at path: String) async -> GitOpResult {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let r = git(args, at: path)
+                cont.resume(returning: GitOpResult(ok: r.succeeded, stdout: r.stdout, stderr: r.stderr))
+            }
+        }
+    }
+
+    public static func stage(at p: String, file: String) async -> GitOpResult { await run(["add", "--", file], at: p) }
+    public static func unstage(at p: String, file: String) async -> GitOpResult { await run(["restore", "--staged", "--", file], at: p) }
+    public static func stageAll(at p: String) async -> GitOpResult { await run(["add", "-A"], at: p) }
+    public static func unstageAll(at p: String) async -> GitOpResult { await run(["reset", "-q"], at: p) }
+    public static func commit(at p: String, message: String) async -> GitOpResult { await run(["commit", "-m", message], at: p) }
+
     /// Unified diff for the whole working tree, or a single file. Includes
     /// untracked files via an explicit intent-to-add-free fallback.
     public static func diff(at path: String, file: String? = nil, staged: Bool = false) async -> String {
