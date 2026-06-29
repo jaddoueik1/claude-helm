@@ -158,6 +158,12 @@ public enum GitService {
 
     public static func initRepo(at p: String) async -> GitOpResult { await run(["init"], at: p) }
 
+    /// Unified diff (with the commit header) for a single commit. Used by the
+    /// history view's "tap a commit → its diff". `git show` handles the root commit.
+    public static func commitDiff(at path: String, sha: String) async -> String {
+        await run(["show", "--no-color", sha], at: path).stdout
+    }
+
     /// Lists branches. Returns `[]` on error or empty result.
     public static func branches(at p: String) async -> [GitBranch] {
         parseBranches(await run(["branch", "--format=%(HEAD)%09%(refname:short)"], at: p).stdout)

@@ -134,6 +134,16 @@ final class GitServiceTests: XCTestCase {
         return tmp.path
     }
 
+    func testCommitDiffShowsCommitContents() async throws {
+        let tmp = try Self.seededRepo()
+        defer { try? FileManager.default.removeItem(at: URL(fileURLWithPath: tmp)) }
+        let head = await GitService.log(at: tmp, limit: 1)
+        let sha = try XCTUnwrap(head.first?.sha)
+        let diff = await GitService.commitDiff(at: tmp, sha: sha)
+        XCTAssertTrue(diff.contains("a.txt"))
+        XCTAssertTrue(diff.contains("seed"))
+    }
+
     func testBranchCreateSwitchAndList() async throws {
         let tmp = try Self.seededRepo()
         defer { try? FileManager.default.removeItem(at: URL(fileURLWithPath: tmp)) }
