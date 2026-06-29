@@ -71,7 +71,7 @@ public enum GitService {
         for raw in output.split(separator: "\n", omittingEmptySubsequences: true) {
             let f = String(raw).components(separatedBy: us)
             guard f.count == 2 else { continue }
-            let digits = f[0].drop { !$0.isNumber }.prefix { $0.isNumber }
+            let digits = f[0].drop { !($0.isASCII && $0.isNumber) }.prefix { $0.isASCII && $0.isNumber }
             guard let idx = Int(digits) else { continue }
             result.append(GitStash(index: idx, message: f[1]))
         }
@@ -161,13 +161,16 @@ public enum GitService {
 
     public static func initRepo(at p: String) async -> GitOpResult { await run(["init"], at: p) }
 
+    /// Lists branches. Returns `[]` on error or empty result.
     public static func branches(at p: String) async -> [GitBranch] {
         parseBranches(await run(["branch", "--format=%(HEAD)%09%(refname:short)"], at: p).stdout)
     }
+    /// Lists recent commits. Returns `[]` on error or empty result.
     public static func log(at p: String, limit: Int = 50) async -> [GitCommit] {
         parseLog(await run(["log", "-n", "\(limit)", "--date=short",
                             "--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s"], at: p).stdout)
     }
+    /// Lists stash entries. Returns `[]` on error or empty result.
     public static func stashes(at p: String) async -> [GitStash] {
         parseStashes(await run(["stash", "list", "--format=%gd%x1f%s"], at: p).stdout)
     }

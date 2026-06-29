@@ -80,6 +80,13 @@ final class GitServiceTests: XCTestCase {
         XCTAssertEqual(stashes[1].index, 2)
     }
 
+    func testParsersIgnoreMalformedInput() {
+        XCTAssertTrue(GitService.parseBranches("").isEmpty)
+        XCTAssertEqual(GitService.parseLog("garbage no separators\n").count, 0)
+        // A stash ref with no digits yields no entry.
+        XCTAssertTrue(GitService.parseStashes("nodigits\u{1f}msg").isEmpty)
+    }
+
     func testStageAndCommitRoundTrip() async throws {
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("helm-git-\(UUID().uuidString)")
@@ -131,6 +138,16 @@ final class GitServiceTests: XCTestCase {
         let discarded = await GitService.discard(at: tmp, file: "a.txt", untracked: false)
         XCTAssertTrue(discarded.ok, discarded.stderr)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "seed")
+    }
+
+    func testDiscardDeletesUntrackedFile() async throws {
+        let tmp = try Self.seededRepo()
+        defer { try? FileManager.default.removeItem(at: URL(fileURLWithPath: tmp)) }
+        let file = URL(fileURLWithPath: tmp).appendingPathComponent("untracked.txt")
+        try "new".write(to: file, atomically: true, encoding: .utf8)
+        let discarded = await GitService.discard(at: tmp, file: "untracked.txt", untracked: true)
+        XCTAssertTrue(discarded.ok, discarded.stderr)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
     func testRealRepoRoundTrip() throws {
