@@ -131,6 +131,47 @@ public enum GitService {
     public static func unstageAll(at p: String) async -> GitOpResult { await run(["reset", "-q"], at: p) }
     public static func commit(at p: String, message: String) async -> GitOpResult { await run(["commit", "-m", message], at: p) }
 
+    public static func fetch(at p: String) async -> GitOpResult { await run(["fetch"], at: p) }
+    public static func pull(at p: String) async -> GitOpResult { await run(["pull"], at: p) }
+    public static func push(at p: String) async -> GitOpResult { await run(["push"], at: p) }
+
+    public static func createBranch(at p: String, name: String) async -> GitOpResult { await run(["switch", "-c", name], at: p) }
+    public static func switchBranch(at p: String, name: String) async -> GitOpResult { await run(["switch", name], at: p) }
+    public static func deleteBranch(at p: String, name: String) async -> GitOpResult { await run(["branch", "-d", name], at: p) }
+
+    public static func stashSave(at p: String, message: String?) async -> GitOpResult {
+        var args = ["stash", "push"]
+        if let m = message, !m.isEmpty { args += ["-m", m] }
+        return await run(args, at: p)
+    }
+    public static func stashPop(at p: String, index: Int) async -> GitOpResult { await run(["stash", "pop", "stash@{\(index)}"], at: p) }
+    public static func stashDrop(at p: String, index: Int) async -> GitOpResult { await run(["stash", "drop", "stash@{\(index)}"], at: p) }
+
+    /// Discard a single file. A tracked file is restored; an untracked file is deleted.
+    public static func discard(at p: String, file: String, untracked: Bool) async -> GitOpResult {
+        if untracked {
+            let url = URL(fileURLWithPath: p).appendingPathComponent(file)
+            do { try FileManager.default.removeItem(at: url); return GitOpResult(ok: true) }
+            catch { return GitOpResult(ok: false, stderr: error.localizedDescription) }
+        }
+        return await run(["restore", "--staged", "--worktree", "--", file], at: p)
+    }
+    /// Restore ALL tracked changes (staged + unstaged) to HEAD. Never removes untracked files.
+    public static func discardAll(at p: String) async -> GitOpResult { await run(["reset", "--hard", "HEAD"], at: p) }
+
+    public static func initRepo(at p: String) async -> GitOpResult { await run(["init"], at: p) }
+
+    public static func branches(at p: String) async -> [GitBranch] {
+        parseBranches(await run(["branch", "--format=%(HEAD)%09%(refname:short)"], at: p).stdout)
+    }
+    public static func log(at p: String, limit: Int = 50) async -> [GitCommit] {
+        parseLog(await run(["log", "-n", "\(limit)", "--date=short",
+                            "--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s"], at: p).stdout)
+    }
+    public static func stashes(at p: String) async -> [GitStash] {
+        parseStashes(await run(["stash", "list", "--format=%gd%x1f%s"], at: p).stdout)
+    }
+
     /// Unified diff for the whole working tree, or a single file. Includes
     /// untracked files via an explicit intent-to-add-free fallback.
     public static func diff(at path: String, file: String? = nil, staged: Bool = false) async -> String {

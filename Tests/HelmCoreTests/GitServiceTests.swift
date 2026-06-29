@@ -99,6 +99,40 @@ final class GitServiceTests: XCTestCase {
         XCTAssertTrue(status.changes.isEmpty)
     }
 
+    static func seededRepo() throws -> String {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("helm-git-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let git = GitService.gitExecutable()
+        func g(_ a: [String]) { _ = ProcessRunner.run(executable: git, arguments: a, currentDirectory: tmp.path) }
+        g(["init"]); g(["config", "user.email", "t@t.dev"]); g(["config", "user.name", "Test"])
+        try "seed".write(to: tmp.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        g(["add", "-A"]); g(["commit", "-m", "seed"])
+        return tmp.path
+    }
+
+    func testBranchCreateSwitchAndList() async throws {
+        let tmp = try Self.seededRepo()
+        defer { try? FileManager.default.removeItem(at: URL(fileURLWithPath: tmp)) }
+        let created = await GitService.createBranch(at: tmp, name: "feature/x")
+        XCTAssertTrue(created.ok, created.stderr)
+        let branches = await GitService.branches(at: tmp)
+        XCTAssertTrue(branches.contains { $0.name == "feature/x" && $0.isCurrent })
+        let switchedMain = await GitService.switchBranch(at: tmp, name: "main")
+        let switchedMaster = await GitService.switchBranch(at: tmp, name: "master")
+        XCTAssertTrue(switchedMain.ok || switchedMaster.ok)
+    }
+
+    func testDiscardRestoresTrackedFile() async throws {
+        let tmp = try Self.seededRepo()
+        defer { try? FileManager.default.removeItem(at: URL(fileURLWithPath: tmp)) }
+        let file = URL(fileURLWithPath: tmp).appendingPathComponent("a.txt")
+        try "changed".write(to: file, atomically: true, encoding: .utf8)
+        let discarded = await GitService.discard(at: tmp, file: "a.txt", untracked: false)
+        XCTAssertTrue(discarded.ok, discarded.stderr)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "seed")
+    }
+
     func testRealRepoRoundTrip() throws {
         // Create a throwaway repo and confirm status reads back.
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
