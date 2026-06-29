@@ -100,7 +100,7 @@ struct ProjectDetailView: View {
         case .session:
             SessionSplitView(project: project)
         case .diffs:
-            DiffView(project: project)
+            SourceControlView(project: project)
         case .history:
             HistoryView(project: project) { sessionID in
                 app.openSession(projectID: project.id, sessionID: sessionID)
