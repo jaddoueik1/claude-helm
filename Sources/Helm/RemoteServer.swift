@@ -3,6 +3,9 @@ import Security
 import Swifter
 import HelmCore
 
+/// Holds an async result so a synchronous Swifter handler can wait on it.
+private final class GitResultBox<T>: @unchecked Sendable { var value: T? }
+
 /// Embedded HTTP + WebSocket server that lets a phone control this Mac's Helm
 /// over the network (paired by a token, reachable securely via Tailscale).
 /// Serves a mobile web app, a state API, session-start, and a live terminal
@@ -91,6 +94,17 @@ final class RemoteServer {
         if let h = try? FileHandle(forWritingTo: url) {
             h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
         } else { try? Data(line.utf8).write(to: url) }
+    }
+
+    /// Runs an async git op to completion from a synchronous Swifter handler.
+    /// Safe here: Swifter handlers run off the main thread and GitService dispatches
+    /// its work to a background queue, so the wait cannot deadlock the main actor.
+    nonisolated static func blocking<T: Sendable>(_ op: @escaping @Sendable () async -> T) -> T {
+        let sem = DispatchSemaphore(value: 0)
+        let box = GitResultBox<T>()
+        Task.detached { box.value = await op(); sem.signal() }
+        sem.wait()
+        return box.value!
     }
 
     static func http(_ data: Data, _ contentType: String, status: Int = 200, reason: String = "OK") -> HttpResponse {
@@ -269,6 +283,8 @@ final class RemoteServer {
             DispatchQueue.main.async { self.app?.deliverAttention(title: title, body: body) }
             return RemoteServer.http(Data("{\"ok\":true}".utf8), "application/json")
         }
+
+        gitRoutes()
     }
 
     private func handleEventsText(_ ws: WebSocketSession, text: String) {
@@ -291,6 +307,88 @@ final class RemoteServer {
         }
         let snippet = last.replacingOccurrences(of: "\n", with: " ").prefix(110)
         return (project, snippet.isEmpty ? "Finished — your turn" : "Done: \(snippet)")
+    }
+
+    private func gitForbidden() -> HttpResponse {
+        RemoteServer.http(Data("forbidden".utf8), "text/plain", status: 403, reason: "Forbidden")
+    }
+
+    /// Resolve a project path from its id, on the main actor.
+    private func gitPath(_ id: String?) -> String? {
+        guard let id, !id.isEmpty else { return nil }
+        return DispatchQueue.main.sync { self.app?.remoteProjectPath(id: id) }
+    }
+
+    /// Token-gated GET: resolves the project path from `?projectId=` and returns the
+    /// JSON produced by `make(path)` (already snake_case-encoded).
+    private func gitReadRoute(_ make: @escaping @Sendable (String) async -> Data) -> (HttpRequest) -> HttpResponse {
+        return { [weak self] request in
+            guard let self else { return RemoteServer.http(Data("forbidden".utf8), "text/plain", status: 403, reason: "Forbidden") }
+            guard self.authorized(request) else { return self.gitForbidden() }
+            let raw = request.queryParams.first { $0.0 == "projectId" }?.1
+            let pid = raw?.removingPercentEncoding ?? raw
+            guard let path = self.gitPath(pid) else {
+                return RemoteServer.http(Data("{}".utf8), "application/json", status: 404, reason: "Not Found")
+            }
+            return RemoteServer.http(RemoteServer.blocking { await make(path) }, "application/json")
+        }
+    }
+
+    /// Token-gated POST: parses the JSON body, resolves the path from `projectId`,
+    /// runs `op(path, body)`, returns the GitOpResult as JSON.
+    private func gitOpRoute(_ op: @escaping @Sendable (String, [String: Any]) async -> GitOpResult) -> (HttpRequest) -> HttpResponse {
+        return { [weak self] request in
+            guard let self else { return RemoteServer.http(Data("forbidden".utf8), "text/plain", status: 403, reason: "Forbidden") }
+            guard self.authorized(request) else { return self.gitForbidden() }
+            let body = ((try? JSONSerialization.jsonObject(with: Data(request.body))) as? [String: Any]) ?? [:]
+            guard let path = self.gitPath(body["projectId"] as? String) else {
+                return RemoteServer.http(Data("{\"ok\":false,\"stderr\":\"unknown project\"}".utf8), "application/json", status: 404, reason: "Not Found")
+            }
+            let result = RemoteServer.blocking { await op(path, body) }
+            return RemoteServer.http(GitJSON.encode(result), "application/json")
+        }
+    }
+
+    private func gitRoutes() {
+        server["/api/git/status"]   = gitReadRoute { GitJSON.encode(await GitService.status(at: $0)) }
+        server["/api/git/branches"] = gitReadRoute { GitJSON.encode(await GitService.branches(at: $0)) }
+        server["/api/git/log"]      = gitReadRoute { GitJSON.encode(await GitService.log(at: $0, limit: 50)) }
+        server["/api/git/stashes"]  = gitReadRoute { GitJSON.encode(await GitService.stashes(at: $0)) }
+
+        // Diff: ?projectId=&file=&staged=1  OR  ?projectId=&sha=…  → {"diff":"…"}
+        server["/api/git/diff"] = { [weak self] request in
+            guard let self else { return RemoteServer.http(Data("forbidden".utf8), "text/plain", status: 403, reason: "Forbidden") }
+            guard self.authorized(request) else { return self.gitForbidden() }
+            func q(_ k: String) -> String? { let r = request.queryParams.first { $0.0 == k }?.1; return r?.removingPercentEncoding ?? r }
+            guard let path = self.gitPath(q("projectId")) else {
+                return RemoteServer.http(Data("{}".utf8), "application/json", status: 404, reason: "Not Found")
+            }
+            let file = q("file"); let staged = q("staged") == "1"; let sha = q("sha")
+            let diff: String = RemoteServer.blocking {
+                if let sha, !sha.isEmpty { return await GitService.commitDiff(at: path, sha: sha) }
+                return await GitService.diff(at: path, file: file, staged: staged)
+            }
+            let data = (try? JSONSerialization.data(withJSONObject: ["diff": diff])) ?? Data("{\"diff\":\"\"}".utf8)
+            return RemoteServer.http(data, "application/json")
+        }
+
+        server["/api/git/stage"]         = gitOpRoute { await GitService.stage(at: $0, file: $1["file"] as? String ?? "") }
+        server["/api/git/unstage"]       = gitOpRoute { await GitService.unstage(at: $0, file: $1["file"] as? String ?? "") }
+        server["/api/git/stage-all"]     = gitOpRoute { p, _ in await GitService.stageAll(at: p) }
+        server["/api/git/unstage-all"]   = gitOpRoute { p, _ in await GitService.unstageAll(at: p) }
+        server["/api/git/commit"]        = gitOpRoute { await GitService.commit(at: $0, message: $1["message"] as? String ?? "") }
+        server["/api/git/fetch"]         = gitOpRoute { p, _ in await GitService.fetch(at: p) }
+        server["/api/git/pull"]          = gitOpRoute { p, _ in await GitService.pull(at: p) }
+        server["/api/git/push"]          = gitOpRoute { p, _ in await GitService.push(at: p) }
+        server["/api/git/branch/create"] = gitOpRoute { await GitService.createBranch(at: $0, name: $1["name"] as? String ?? "") }
+        server["/api/git/branch/switch"] = gitOpRoute { await GitService.switchBranch(at: $0, name: $1["name"] as? String ?? "") }
+        server["/api/git/branch/delete"] = gitOpRoute { await GitService.deleteBranch(at: $0, name: $1["name"] as? String ?? "") }
+        server["/api/git/stash/save"]    = gitOpRoute { await GitService.stashSave(at: $0, message: $1["message"] as? String) }
+        server["/api/git/stash/pop"]     = gitOpRoute { await GitService.stashPop(at: $0, index: $1["index"] as? Int ?? 0) }
+        server["/api/git/stash/drop"]    = gitOpRoute { await GitService.stashDrop(at: $0, index: $1["index"] as? Int ?? 0) }
+        server["/api/git/discard"]       = gitOpRoute { await GitService.discard(at: $0, file: $1["file"] as? String ?? "", untracked: ($1["untracked"] as? Bool) ?? false) }
+        server["/api/git/discard-all"]   = gitOpRoute { p, _ in await GitService.discardAll(at: p) }
+        server["/api/git/init"]          = gitOpRoute { p, _ in await GitService.initRepo(at: p) }
     }
 
     /// Builds a token-gated POST handler that parses the JSON body and runs a

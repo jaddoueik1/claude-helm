@@ -14,4 +14,11 @@ extension AppState {
     func hasRunningSession(project: Project) -> Bool {
         sessions.runningSessions(forProject: project.id).contains { $0.state == .running }
     }
+
+    /// Resolve a project's working-directory path from its id string (for the
+    /// PWA git routes). Returns nil for an unknown/invalid id.
+    func remoteProjectPath(id: String) -> String? {
+        guard let uid = UUID(uuidString: id) else { return nil }
+        return workspace.project(withID: uid)?.path
+    }
 }
