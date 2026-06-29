@@ -113,10 +113,13 @@ public enum GitJSON {
 /// Argument validation guarding against argv flag-smuggling into git.
 public enum GitArg {
     /// Rejects empty values, a leading "-" (would be parsed as a git flag), and
-    /// (for paths) parent-directory traversal.
+    /// (for paths) absolute paths and parent-directory traversal.
     public static func isSafe(_ value: String, isPath: Bool = false) -> Bool {
         guard !value.isEmpty, !value.hasPrefix("-") else { return false }
-        if isPath, value.split(separator: "/").contains("..") { return false }
+        if isPath {
+            if value.hasPrefix("/") { return false }
+            if value.split(separator: "/").contains("..") { return false }
+        }
         return true
     }
 }

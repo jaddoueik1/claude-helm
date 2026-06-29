@@ -202,6 +202,8 @@ final class GitServiceTests: XCTestCase {
         XCTAssertFalse(GitArg.isSafe(""))
         XCTAssertTrue(GitArg.isSafe("a/b.txt", isPath: true))
         XCTAssertFalse(GitArg.isSafe("../etc/passwd", isPath: true))
+        XCTAssertFalse(GitArg.isSafe("/etc/passwd", isPath: true))
+        XCTAssertFalse(GitArg.isSafe("a/../b", isPath: true))
     }
 
     func testRealRepoRoundTrip() throws {
