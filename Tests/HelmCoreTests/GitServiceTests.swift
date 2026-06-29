@@ -176,6 +176,25 @@ final class GitServiceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
+    func testGitJSONUsesSnakeCaseKeys() {
+        let commit = GitCommit(sha: "abc", shortSha: "ab", author: "A", date: "2026-06-29", subject: "s")
+        let cj = String(data: GitJSON.encode(commit), encoding: .utf8) ?? ""
+        XCTAssertTrue(cj.contains("\"short_sha\""))
+        XCTAssertFalse(cj.contains("\"shortSha\""))
+
+        let change = GitFileChange(path: "a.txt", statusCode: " M", staged: false)
+        let fj = String(data: GitJSON.encode(change), encoding: .utf8) ?? ""
+        XCTAssertTrue(fj.contains("\"status_code\""))
+
+        let branch = GitBranch(name: "main", isCurrent: true)
+        let bj = String(data: GitJSON.encode(branch), encoding: .utf8) ?? ""
+        XCTAssertTrue(bj.contains("\"is_current\""))
+
+        let status = GitStatus(isRepository: true, branch: "main", changes: [change])
+        let sj = String(data: GitJSON.encode(status), encoding: .utf8) ?? ""
+        XCTAssertTrue(sj.contains("\"is_repository\""))
+    }
+
     func testRealRepoRoundTrip() throws {
         // Create a throwaway repo and confirm status reads back.
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())

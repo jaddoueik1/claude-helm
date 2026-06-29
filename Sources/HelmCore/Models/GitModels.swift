@@ -1,7 +1,7 @@
 import Foundation
 
 /// A single changed path reported by `git status`.
-public struct GitFileChange: Identifiable, Sendable, Hashable {
+public struct GitFileChange: Identifiable, Sendable, Hashable, Codable {
     public var path: String
     /// Two-character porcelain status code, e.g. "M ", " M", "??", "A ".
     public var statusCode: String
@@ -32,7 +32,7 @@ public struct GitFileChange: Identifiable, Sendable, Hashable {
 }
 
 /// Snapshot of a project's git state.
-public struct GitStatus: Sendable {
+public struct GitStatus: Sendable, Codable {
     public var isRepository: Bool
     public var branch: String?
     public var ahead: Int
@@ -60,7 +60,7 @@ public struct GitStatus: Sendable {
 }
 
 /// Result of a git mutation (stage, commit, push, …). The uniform return type.
-public struct GitOpResult: Sendable, Equatable {
+public struct GitOpResult: Sendable, Equatable, Codable {
     public var ok: Bool
     public var stdout: String
     public var stderr: String
@@ -70,7 +70,7 @@ public struct GitOpResult: Sendable, Equatable {
 }
 
 /// One commit from `git log`.
-public struct GitCommit: Identifiable, Sendable, Hashable {
+public struct GitCommit: Identifiable, Sendable, Hashable, Codable {
     public var sha: String
     public var shortSha: String
     public var author: String
@@ -83,7 +83,7 @@ public struct GitCommit: Identifiable, Sendable, Hashable {
 }
 
 /// One branch from `git branch`.
-public struct GitBranch: Identifiable, Sendable, Hashable {
+public struct GitBranch: Identifiable, Sendable, Hashable, Codable {
     public var name: String
     public var isCurrent: Bool
     public var id: String { name }
@@ -91,9 +91,21 @@ public struct GitBranch: Identifiable, Sendable, Hashable {
 }
 
 /// One stash entry from `git stash list`.
-public struct GitStash: Identifiable, Sendable, Hashable {
+public struct GitStash: Identifiable, Sendable, Hashable, Codable {
     public var index: Int
     public var message: String
     public var id: Int { index }
     public init(index: Int, message: String) { self.index = index; self.message = message }
+}
+
+/// JSON encoding for the git wire contract shared by the macOS and Windows PWAs.
+public enum GitJSON {
+    /// Encodes a git model with snake_case keys (`status_code`, `is_current`,
+    /// `short_sha`, `is_repository`), matching the Rust backend's serde output so
+    /// one PWA frontend can read responses from either server.
+    public static func encode<T: Encodable>(_ value: T) -> Data {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        return (try? encoder.encode(value)) ?? Data("null".utf8)
+    }
 }
