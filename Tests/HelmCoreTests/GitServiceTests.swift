@@ -106,6 +106,22 @@ final class GitServiceTests: XCTestCase {
         XCTAssertTrue(status.changes.isEmpty)
     }
 
+    func testStatusSplitsStagedAndUnstaged() {
+        let output = """
+        ## main
+        M  staged.txt
+         M unstaged.txt
+        ?? untracked.txt
+        """
+        let status = GitService.parseStatus(output)
+        XCTAssertEqual(status.stagedChanges.map(\.path), ["staged.txt"])
+        XCTAssertEqual(Set(status.unstagedChanges.map(\.path)), ["unstaged.txt", "untracked.txt"])
+        XCTAssertTrue(status.hasStagedChanges)
+
+        let cleanStaged = GitService.parseStatus("## main\n M only.txt\n")
+        XCTAssertFalse(cleanStaged.hasStagedChanges)
+    }
+
     static func seededRepo() throws -> String {
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("helm-git-\(UUID().uuidString)")

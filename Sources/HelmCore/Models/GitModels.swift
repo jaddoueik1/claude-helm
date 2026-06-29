@@ -50,6 +50,13 @@ public struct GitStatus: Sendable {
     public static let notARepository = GitStatus(isRepository: false)
 
     public var changeCount: Int { changes.count }
+
+    /// Changes that are staged (in the index).
+    public var stagedChanges: [GitFileChange] { changes.filter(\.staged) }
+    /// Changes that are not staged (working-tree modifications + untracked).
+    public var unstagedChanges: [GitFileChange] { changes.filter { !$0.staged } }
+    /// Whether anything is staged — gates whether a commit is possible.
+    public var hasStagedChanges: Bool { changes.contains(where: \.staged) }
 }
 
 /// Result of a git mutation (stage, commit, push, …). The uniform return type.
