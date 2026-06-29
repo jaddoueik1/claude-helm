@@ -1,0 +1,43 @@
+import Foundation
+
+public struct FileEntry: Identifiable, Sendable, Hashable, Codable {
+    public var name: String
+    public var path: String
+    public var isDir: Bool
+    public var id: String { path }
+    public init(name: String, path: String, isDir: Bool) {
+        self.name = name; self.path = path; self.isDir = isDir
+    }
+}
+
+public struct FileReadResult: Sendable, Equatable, Codable {
+    public var ok: Bool
+    public var content: String
+    public var mtime: Int
+    public var binary: Bool
+    public var tooLarge: Bool
+    public var stderr: String
+    public init(ok: Bool = false, content: String = "", mtime: Int = 0,
+                binary: Bool = false, tooLarge: Bool = false, stderr: String = "") {
+        self.ok = ok; self.content = content; self.mtime = mtime
+        self.binary = binary; self.tooLarge = tooLarge; self.stderr = stderr
+    }
+}
+
+public struct FileOpResult: Sendable, Equatable, Codable {
+    public var ok: Bool
+    public var mtime: Int
+    public var stderr: String
+    public init(ok: Bool = false, mtime: Int = 0, stderr: String = "") {
+        self.ok = ok; self.mtime = mtime; self.stderr = stderr
+    }
+}
+
+/// JSON encoder for the file API — snake_case wire format, matching the Rust serde output.
+public enum FileJSON {
+    public static func encode<T: Encodable>(_ value: T) -> Data {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        return (try? encoder.encode(value)) ?? Data("null".utf8)
+    }
+}
