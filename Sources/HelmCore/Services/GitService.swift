@@ -147,13 +147,10 @@ public enum GitService {
     public static func stashPop(at p: String, index: Int) async -> GitOpResult { await run(["stash", "pop", "stash@{\(index)}"], at: p) }
     public static func stashDrop(at p: String, index: Int) async -> GitOpResult { await run(["stash", "drop", "stash@{\(index)}"], at: p) }
 
-    /// Discard a single file. A tracked file is restored; an untracked file is deleted.
+    /// Discard a single file. A tracked file is restored; an untracked file is removed
+    /// via `git clean` (NOT FileManager) so the op routes through git on every backend.
     public static func discard(at p: String, file: String, untracked: Bool) async -> GitOpResult {
-        if untracked {
-            let url = URL(fileURLWithPath: p).appendingPathComponent(file)
-            do { try FileManager.default.removeItem(at: url); return GitOpResult(ok: true) }
-            catch { return GitOpResult(ok: false, stderr: error.localizedDescription) }
-        }
+        if untracked { return await run(["clean", "-f", "--", file], at: p) }
         return await run(["restore", "--staged", "--worktree", "--", file], at: p)
     }
     /// Restore ALL tracked changes (staged + unstaged) to HEAD. Never removes untracked files.
