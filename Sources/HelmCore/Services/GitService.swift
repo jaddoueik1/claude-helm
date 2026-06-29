@@ -64,6 +64,20 @@ public enum GitService {
         return result
     }
 
+    /// Parses `git stash list --format=%gd%x1f%s` → "stash@{N}\u{1f}message".
+    static func parseStashes(_ output: String) -> [GitStash] {
+        let us = "\u{1f}"
+        var result: [GitStash] = []
+        for raw in output.split(separator: "\n", omittingEmptySubsequences: true) {
+            let f = String(raw).components(separatedBy: us)
+            guard f.count == 2 else { continue }
+            let digits = f[0].drop { !$0.isNumber }.prefix { $0.isNumber }
+            guard let idx = Int(digits) else { continue }
+            result.append(GitStash(index: idx, message: f[1]))
+        }
+        return result
+    }
+
     /// Parses `git status --porcelain=v1 -b` output.
     static func parseStatus(_ output: String) -> GitStatus {
         var branch: String?

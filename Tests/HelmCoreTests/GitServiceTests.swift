@@ -70,6 +70,16 @@ final class GitServiceTests: XCTestCase {
         XCTAssertEqual(commits[0].subject, "Add login screen")
     }
 
+    func testParseStashesExtractsIndex() {
+        let us = "\u{1f}"
+        let output = "stash@{0}\(us)WIP on main: abc Add login\nstash@{2}\(us)On feature/x: spike\n"
+        let stashes = GitService.parseStashes(output)
+        XCTAssertEqual(stashes.count, 2)
+        XCTAssertEqual(stashes[0].index, 0)
+        XCTAssertEqual(stashes[0].message, "WIP on main: abc Add login")
+        XCTAssertEqual(stashes[1].index, 2)
+    }
+
     func testRealRepoRoundTrip() throws {
         // Create a throwaway repo and confirm status reads back.
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
