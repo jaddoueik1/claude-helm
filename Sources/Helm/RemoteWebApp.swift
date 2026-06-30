@@ -241,6 +241,7 @@ enum RemoteWebApp {
           live.forEach(se=>{ acts.appendChild(mk('Open ›','soft',()=>openTerm(se.id, p.name))); });
           acts.appendChild(mk('+ Session','',()=>startSession(p.id,p.name)));
           acts.appendChild(mk('Source Control','soft',()=>openGit(p.id,p.name,(running[p.id]||[]).length)));
+          acts.appendChild(mk('Editor','soft',()=>openEditor(p.id)));
           acts.appendChild(mk('Remove','danger tiny',()=>removeProject(p.id,p.name)));
           c.appendChild(acts); el.appendChild(c);
         });
@@ -256,6 +257,7 @@ enum RemoteWebApp {
     let gitPid=null, gitName='', gitLive=0;
     function gb(label,cls,fn){ const b=document.createElement('button'); b.className=cls; b.textContent=label; b.onclick=fn; return b; }
     function openGit(pid,name,live){ gitPid=pid; gitName=name||''; gitLive=live||0; document.getElementById('git-screen').style.display='flex'; gitRefreshAll(); }
+    function openEditor(pid){ location.href='/editor?projectId='+encodeURIComponent(pid)+'#'+encodeURIComponent(token); }
     function closeGit(){ document.getElementById('git-screen').style.display='none'; refresh(); }
     async function gitGet(p){ const r=await api(p); return r.json(); }
     async function gitDo(path,obj){
