@@ -285,6 +285,7 @@ final class RemoteServer {
         }
 
         gitRoutes()
+        fileRoutes()
     }
 
     private func handleEventsText(_ ws: WebSocketSession, text: String) {
@@ -311,6 +312,10 @@ final class RemoteServer {
 
     private func gitForbidden() -> HttpResponse {
         RemoteServer.http(Data("forbidden".utf8), "text/plain", status: 403, reason: "Forbidden")
+    }
+
+    nonisolated static func sanitize(_ s: String, root: String) -> String {
+        root.isEmpty ? s : s.replacingOccurrences(of: root, with: "<project>")
     }
 
     /// Resolve a project path from its id, on the main actor.
@@ -353,6 +358,49 @@ final class RemoteServer {
             let result = RemoteServer.blocking { await op(path, body) }
             return RemoteServer.http(GitJSON.encode(result), "application/json")
         }
+    }
+
+    private func fileReadRoute(_ make: @escaping @Sendable (String, String) async -> Data) -> (HttpRequest) -> HttpResponse {
+        return { [weak self] request in
+            guard let self else { return RemoteServer.http(Data("forbidden".utf8), "text/plain", status: 403, reason: "Forbidden") }
+            guard self.authorized(request) else { return self.gitForbidden() }
+            let raw = request.queryParams.first { $0.0 == "projectId" }?.1
+            let pid = raw?.removingPercentEncoding ?? raw
+            guard let path = self.gitPath(pid) else {
+                return RemoteServer.http(Data("{}".utf8), "application/json", status: 404, reason: "Not Found")
+            }
+            let relRaw = request.queryParams.first { $0.0 == "path" }?.1
+            let rel = relRaw?.removingPercentEncoding ?? relRaw ?? ""
+            return RemoteServer.http(RemoteServer.blocking { await make(path, rel) }, "application/json")
+        }
+    }
+
+    private func fileOpRoute(_ op: @escaping @Sendable (String, [String: Any]) async -> FileOpResult) -> (HttpRequest) -> HttpResponse {
+        return { [weak self] request in
+            guard let self else { return RemoteServer.http(Data("forbidden".utf8), "text/plain", status: 403, reason: "Forbidden") }
+            guard self.authorized(request) else { return self.gitForbidden() }
+            let body = ((try? JSONSerialization.jsonObject(with: Data(request.body))) as? [String: Any]) ?? [:]
+            guard let path = self.gitPath(body["projectId"] as? String) else {
+                return RemoteServer.http(Data("{\"ok\":false,\"stderr\":\"unknown project\"}".utf8), "application/json", status: 404, reason: "Not Found")
+            }
+            var result = RemoteServer.blocking { await op(path, body) }
+            result.stderr = RemoteServer.sanitize(result.stderr, root: path)
+            return RemoteServer.http(FileJSON.encode(result), "application/json")
+        }
+    }
+
+    private func fileRoutes() {
+        server["/editor"] = { _ in RemoteServer.http(Data(EditorWebApp.html.utf8), "text/html; charset=utf-8") }
+        server["/api/file/tree"] = fileReadRoute { FileJSON.encode(await FileService.listDir(root: $0, rel: $1)) }
+        server["/api/file/read"] = fileReadRoute { p, rel in
+            var r = await FileService.read(root: p, rel: rel)
+            r.stderr = RemoteServer.sanitize(r.stderr, root: p)
+            return FileJSON.encode(r)
+        }
+        server["/api/file/write"] = fileOpRoute { await FileService.write(root: $0, rel: $1["path"] as? String ?? "", content: $1["content"] as? String ?? "") }
+        server["/api/file/create"] = fileOpRoute { await FileService.create(root: $0, rel: $1["path"] as? String ?? "", kind: $1["kind"] as? String ?? "file") }
+        server["/api/file/rename"] = fileOpRoute { await FileService.rename(root: $0, from: $1["from"] as? String ?? "", to: $1["to"] as? String ?? "") }
+        server["/api/file/delete"] = fileOpRoute { await FileService.delete(root: $0, rel: $1["path"] as? String ?? "") }
     }
 
     private func gitRoutes() {
