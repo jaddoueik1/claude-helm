@@ -13,6 +13,9 @@ Helm.app/
 # Superpowers brainstorming companion
 .superpowers/
 
+# Git worktrees
+.worktrees/
+
 # Xcode (if ever added)
 *.xcodeproj
 *.xcworkspace
