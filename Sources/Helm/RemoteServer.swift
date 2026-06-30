@@ -122,10 +122,16 @@ final class RemoteServer {
             guard request.path.hasPrefix("/vs/") else { return nil }
             var rel = String(request.path.dropFirst(4))
             if let q = rel.firstIndex(of: "?") { rel = String(rel[..<q]) }
+            while rel.hasPrefix("/") { rel = String(rel.dropFirst()) }
             guard RemoteServer.monacoRelOk(rel), let data = RemoteAssets.monacoAsset(rel) else {
                 return RemoteServer.http(Data("not found".utf8), "text/plain", status: 404, reason: "Not Found")
             }
-            return RemoteServer.http(data, RemoteServer.monacoCT(rel))
+            return .raw(200, "OK", [
+                "Content-Type": RemoteServer.monacoCT(rel),
+                "Content-Length": "\(data.count)",
+                "Connection": "close",
+                "Cache-Control": "public, max-age=31536000",
+            ]) { writer in try writer.write(data) }
         }
 
         server["/"] = { [weak self] _ in
