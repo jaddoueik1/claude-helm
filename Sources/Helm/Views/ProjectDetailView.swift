@@ -7,6 +7,7 @@ struct ProjectDetailView: View {
     let project: Project
 
     @State private var showNewSession = false
+    @State private var editorOpened = false
 
     var body: some View {
         @Bindable var app = app
@@ -96,19 +97,31 @@ struct ProjectDetailView: View {
 
     @ViewBuilder
     private var content: some View {
-        switch app.detailTab {
-        case .session:
-            SessionSplitView(project: project)
-        case .diffs:
-            SourceControlView(project: project)
-        case .history:
-            HistoryView(project: project) { sessionID in
-                app.openSession(projectID: project.id, sessionID: sessionID)
+        ZStack {
+            // Non-editor tabs switch normally; the editor draws in the overlay below.
+            switch app.detailTab {
+            case .session:
+                SessionSplitView(project: project)
+            case .diffs:
+                SourceControlView(project: project)
+            case .history:
+                HistoryView(project: project) { sessionID in
+                    app.openSession(projectID: project.id, sessionID: sessionID)
+                }
+            case .editor:
+                Color.clear
             }
-        case .editor:
-            EditorTabView(project: project, isLive: !app.sessions.runningSessions(forProject: project.id).filter { $0.state == .running }.isEmpty)
-                .id(project.id)
+            // The editor is created the first time its tab is opened, then kept mounted
+            // (hidden when another tab is active) so switching away never reloads Monaco.
+            if editorOpened || app.detailTab == .editor {
+                EditorTabView(project: project, isLive: !app.sessions.runningSessions(forProject: project.id).filter { $0.state == .running }.isEmpty)
+                    .id(project.id)
+                    .opacity(app.detailTab == .editor ? 1 : 0)
+                    .allowsHitTesting(app.detailTab == .editor)
+            }
         }
+        .onChange(of: app.detailTab) { _, t in if t == .editor { editorOpened = true } }
+        .onChange(of: project.id) { _, _ in editorOpened = false }
     }
 }
 
