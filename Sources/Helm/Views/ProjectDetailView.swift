@@ -105,6 +105,9 @@ struct ProjectDetailView: View {
             HistoryView(project: project) { sessionID in
                 app.openSession(projectID: project.id, sessionID: sessionID)
             }
+        case .editor:
+            EditorTabView(project: project, isLive: !app.sessions.runningSessions(forProject: project.id).filter { $0.state == .running }.isEmpty)
+                .id(project.id)
         }
     }
 }
