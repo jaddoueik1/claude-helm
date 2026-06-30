@@ -10,6 +10,9 @@ Helm.app/
 # macOS
 .DS_Store
 
+# Superpowers brainstorming companion
+.superpowers/
+
 # Xcode (if ever added)
 *.xcodeproj
 *.xcworkspace
