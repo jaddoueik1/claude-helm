@@ -114,15 +114,26 @@ public enum FileService {
         }
     }
 
+    /// Runs a command capturing raw stdout bytes (not lossily decoded), for NUL-delimited output.
+    private static func runData(_ exe: String, _ args: [String], cwd: String) -> (Data, Int32) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        p.currentDirectoryURL = URL(fileURLWithPath: cwd)
+        let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
+        do { try p.run() } catch { return (Data(), -1) }
+        let d = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (d, p.terminationStatus)
+    }
+
     public static func listAll(root: String) async -> FileListResult {
         await sync {
-            // git ls-files (honors .gitignore) when it's a git repo
-            let git = ProcessRunner.run(executable: gitExecutable(),
-                                        arguments: ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard"],
-                                        currentDirectory: root)
-            if git.exitCode == 0 {
-                let paths = git.stdout.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
-                if !paths.isEmpty { return capList(paths) }
+            // git ls-files (honors .gitignore) when it's a git repo; `-z` keeps special filenames verbatim.
+            let (data, code) = runData(gitExecutable(), ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd: root)
+            if code == 0 {
+                let paths = data.split(separator: 0, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
+                return capList(paths)   // trust success even if empty (respects .gitignore)
             }
             // fallback: bounded recursive walk excluding heavy dirs
             var out: [String] = []
@@ -135,9 +146,10 @@ public enum FileService {
                 for name in names {
                     let childAbs = "\(dir)/\(name)"
                     let childRel = rel.isEmpty ? name : "\(rel)/\(name)"
-                    var isDir: ObjCBool = false
-                    _ = fm.fileExists(atPath: childAbs, isDirectory: &isDir)
-                    if isDir.boolValue {
+                    // lstat-style: a symlinked dir is treated as a non-dir (like Rust's DirEntry::file_type), so we never recurse it.
+                    let vals = try? URL(fileURLWithPath: childAbs).resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    let isDir = (vals?.isDirectory ?? false) && !(vals?.isSymbolicLink ?? false)
+                    if isDir {
                         if !excludeDirs.contains(name) { stack.append((childAbs, childRel)) }
                     } else if out.count < maxList {
                         out.append(childRel)

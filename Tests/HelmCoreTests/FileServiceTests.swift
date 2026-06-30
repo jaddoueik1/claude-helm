@@ -86,6 +86,36 @@ final class FileServiceTests: XCTestCase {
         XCTAssertFalse(r.paths.contains { $0.contains("node_modules") })
     }
 
+    func testListAllDoesNotFollowSymlinkedDirs() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: "\(root)/a", withIntermediateDirectories: true)
+        try "x".write(toFile: "\(root)/a/f.txt", atomically: true, encoding: .utf8)
+        // self-referential symlink: a/loop -> a. If followed, the walk recurses/duplicates.
+        try fm.createSymbolicLink(atPath: "\(root)/a/loop", withDestinationPath: "\(root)/a")
+        let r = await FileService.listAll(root: root)
+        XCTAssertTrue(r.paths.contains("a/f.txt"))
+        XCTAssertFalse(r.paths.contains { $0.contains("loop/loop") })
+    }
+
+    func testListAllGitPreservesUnicodeFilenames() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let git = "/usr/bin/git"
+        guard FileManager.default.isExecutableFile(atPath: git) else { return }
+        func run(_ args: [String]) {
+            _ = ProcessRunner.run(executable: git, arguments: ["-C", root] + args, currentDirectory: root)
+        }
+        run(["init"])
+        run(["config", "user.email", "t@example.com"])
+        run(["config", "user.name", "Test"])
+        try "x".write(toFile: "\(root)/café.txt", atomically: true, encoding: .utf8)
+        run(["add", "-A"])
+        let r = await FileService.listAll(root: root)
+        XCTAssertTrue(r.paths.contains("café.txt"), "paths = \(r.paths)")
+    }
+
     func testCreateRenameDeleteAndEscapeBlocked() async throws {
         let root = try tmpRoot()
         defer { try? FileManager.default.removeItem(atPath: root) }
