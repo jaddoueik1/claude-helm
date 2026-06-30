@@ -74,9 +74,11 @@ final class EditorSchemeHandler: NSObject, WKURLSchemeHandler {
         if path.hasPrefix("/vs/") {
             var rel = String(path.dropFirst(4))
             while rel.hasPrefix("/") { rel = String(rel.dropFirst()) }
-            if RemoteServer.monacoRelOk(rel), let d = RemoteAssets.monacoAsset(rel) {
-                return (d, RemoteServer.monacoCT(rel))
+            guard RemoteServer.monacoRelOk(rel) else { return (Data("not found".utf8), "text/plain") }
+            let data: Data? = await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
+                DispatchQueue.global(qos: .userInitiated).async { cont.resume(returning: RemoteAssets.monacoAsset(rel)) }
             }
+            if let d = data { return (d, RemoteServer.monacoCT(rel)) }
             return (Data("not found".utf8), "text/plain")
         }
         if path == "/api/state" {
