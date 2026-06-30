@@ -120,7 +120,7 @@ public enum FileService {
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
         p.currentDirectoryURL = URL(fileURLWithPath: cwd)
-        let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
+        let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return (Data(), -1) }
         let d = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
@@ -136,30 +136,31 @@ public enum FileService {
                 return capList(paths)   // trust success even if empty (respects .gitignore)
             }
             // fallback: bounded recursive walk excluding heavy dirs
-            var out: [String] = []
-            var truncated = false
-            let fm = FileManager.default
-            var stack: [(String, String)] = [(root, "")]
-            while let (dir, rel) = stack.popLast() {
-                if out.count >= maxList { truncated = true; break }
-                guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
-                for name in names {
-                    let childAbs = "\(dir)/\(name)"
-                    let childRel = rel.isEmpty ? name : "\(rel)/\(name)"
-                    // lstat-style: a symlinked dir is treated as a non-dir (like Rust's DirEntry::file_type), so we never recurse it.
-                    let vals = try? URL(fileURLWithPath: childAbs).resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                    let isDir = (vals?.isDirectory ?? false) && !(vals?.isSymbolicLink ?? false)
-                    if isDir {
-                        if !excludeDirs.contains(name) { stack.append((childAbs, childRel)) }
-                    } else if out.count < maxList {
-                        out.append(childRel)
-                    } else {
-                        truncated = true
-                    }
-                }
-            }
-            return FileListResult(paths: out, truncated: truncated)
+            let (paths, truncated) = walkNative(root: root)
+            return FileListResult(paths: paths, truncated: truncated)
         }
+    }
+
+    /// Bounded, symlink-safe recursive walk of `root`, excluding heavy dirs; relative paths.
+    /// A symlinked dir is treated as a non-dir (like Rust's `DirEntry::file_type`) so it's never descended.
+    private static func walkNative(root: String) -> (paths: [String], truncated: Bool) {
+        var out: [String] = []
+        var truncated = false
+        let fm = FileManager.default
+        var stack: [(String, String)] = [(root, "")]
+        while let (dir, rel) = stack.popLast() {
+            if out.count >= maxList { truncated = true; break }
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for name in names {
+                let childAbs = "\(dir)/\(name)"
+                let childRel = rel.isEmpty ? name : "\(rel)/\(name)"
+                let vals = try? URL(fileURLWithPath: childAbs).resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                let isDir = (vals?.isDirectory ?? false) && !(vals?.isSymbolicLink ?? false)
+                if isDir { if !excludeDirs.contains(name) { stack.append((childAbs, childRel)) } }
+                else if out.count < maxList { out.append(childRel) } else { truncated = true }
+            }
+        }
+        return (out, truncated)
     }
 
     private static func gitExecutable() -> String {
@@ -201,21 +202,8 @@ public enum FileService {
 
     public static func builtinSearch(root: String, query: String, caseInsensitive: Bool) -> SearchResult {
         // reuse the same walk as listAll's fallback (excludes + cap)
-        var files: [String] = []
+        let (files, _) = walkNative(root: root)
         let fm = FileManager.default
-        var stack: [(String, String)] = [(root, "")]
-        while let (dir, rel) = stack.popLast() {
-            if files.count >= maxList { break }
-            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
-            for name in names {
-                let childAbs = "\(dir)/\(name)"
-                let childRel = rel.isEmpty ? name : "\(rel)/\(name)"
-                let vals = try? URL(fileURLWithPath: childAbs).resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                let isDir = (vals?.isDirectory ?? false) && !(vals?.isSymbolicLink ?? false)
-                if isDir { if !excludeDirs.contains(name) { stack.append((childAbs, childRel)) } }
-                else if files.count < maxList { files.append(childRel) }
-            }
-        }
         let needle = caseInsensitive ? query.lowercased() : query
         var matches: [SearchMatch] = []
         var truncated = false
