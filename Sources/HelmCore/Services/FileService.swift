@@ -174,6 +174,89 @@ public enum FileService {
         return FileListResult(paths: p, truncated: truncated)
     }
 
+    public static let maxMatches: Int = 1000
+
+    private static func parseGrep(_ out: String, stripPrefix: String) -> SearchResult {
+        var matches: [SearchMatch] = []
+        var truncated = false
+        for line in out.split(separator: "\n", omittingEmptySubsequences: true) {
+            if matches.count >= maxMatches { truncated = true; break }
+            let parts = line.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3, let ln = Int(parts[1]) else { continue }
+            var p = String(parts[0])
+            if !stripPrefix.isEmpty, p.hasPrefix(stripPrefix) { p = String(p.dropFirst(stripPrefix.count)) }
+            matches.append(SearchMatch(path: p, line: ln, text: String(parts[2])))
+        }
+        return SearchResult(matches: matches, truncated: truncated)
+    }
+
+    /// Run a grep-style tool; (result, true) if it ran, (_, false) if missing/errored.
+    private static func runGrep(_ exe: String, _ args: [String], cwd: String, stripPrefix: String) -> (SearchResult, Bool) {
+        let (data, code) = runData(exe, args, cwd: cwd)
+        if code == 0 || code == 1 {
+            return (parseGrep(String(decoding: data, as: UTF8.self), stripPrefix: stripPrefix), true)
+        }
+        return (SearchResult(), false)
+    }
+
+    public static func builtinSearch(root: String, query: String, caseInsensitive: Bool) -> SearchResult {
+        // reuse the same walk as listAll's fallback (excludes + cap)
+        var files: [String] = []
+        let fm = FileManager.default
+        var stack: [(String, String)] = [(root, "")]
+        while let (dir, rel) = stack.popLast() {
+            if files.count >= maxList { break }
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for name in names {
+                let childAbs = "\(dir)/\(name)"
+                let childRel = rel.isEmpty ? name : "\(rel)/\(name)"
+                let vals = try? URL(fileURLWithPath: childAbs).resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                let isDir = (vals?.isDirectory ?? false) && !(vals?.isSymbolicLink ?? false)
+                if isDir { if !excludeDirs.contains(name) { stack.append((childAbs, childRel)) } }
+                else if files.count < maxList { files.append(childRel) }
+            }
+        }
+        let needle = caseInsensitive ? query.lowercased() : query
+        var matches: [SearchMatch] = []
+        var truncated = false
+        outer: for rel in files {
+            guard let joined = resolveInRoot(root: root, rel: rel),
+                  let data = fm.contents(atPath: joined), !data.contains(0),
+                  let content = String(data: data, encoding: .utf8) else { continue }
+            for (i, line) in content.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                let hay = caseInsensitive ? line.lowercased() : String(line)
+                if hay.contains(needle) {
+                    if matches.count >= maxMatches { truncated = true; break outer }
+                    matches.append(SearchMatch(path: rel, line: i + 1, text: String(line)))
+                }
+            }
+        }
+        return SearchResult(matches: matches, truncated: truncated)
+    }
+
+    public static func search(root: String, query: String, regex: Bool, caseInsensitive: Bool) async -> SearchResult {
+        await sync {
+            if query.isEmpty { return SearchResult() }
+            let prefix = String(root.reversed().drop(while: { $0 == "/" }).reversed()) + "/"
+            func rgArgs() -> [String] {
+                var a = ["--line-number", "--no-heading", "--color", "never"]
+                if !regex { a.append("-F") }; if caseInsensitive { a.append("-i") }
+                a += ["-e", query, "--", root]; return a
+            }
+            func gitGrepArgs() -> [String] {
+                var a = ["-C", root, "grep", "-n", "-I"]
+                if !regex { a.append("-F") }; if caseInsensitive { a.append("-i") }
+                a += ["-e", query]; return a
+            }
+            // ripgrep (absolute paths) → git grep (repo-relative) → built-in literal
+            let (rg, rgRan) = runGrep("/usr/bin/env", ["rg"] + rgArgs(), cwd: root, stripPrefix: prefix)
+            if rgRan { return rg }
+            let (gg, ggRan) = runGrep(gitExecutable(), gitGrepArgs(), cwd: root, stripPrefix: "")
+            if ggRan { return gg }
+            return builtinSearch(root: root, query: query, caseInsensitive: caseInsensitive)
+        }
+    }
+
     public static func write(root: String, rel: String, content: String) async -> FileOpResult {
         await sync {
             guard let joined = resolveInRoot(root: root, rel: rel), canonicalContained(root: root, joined: joined) else {

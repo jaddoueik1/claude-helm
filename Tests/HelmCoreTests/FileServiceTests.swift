@@ -137,6 +137,29 @@ final class FileServiceTests: XCTestCase {
         XCTAssertFalse(writeEscape.ok)
     }
 
+    func testBuiltinSearchFindsLiteral() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try "hello world\nsecond HELLO line\n".write(toFile: "\(root)/a.txt", atomically: true, encoding: .utf8)
+        try Data([0, 104, 101]).write(to: URL(fileURLWithPath: "\(root)/bin")) // binary, skipped
+        let r = FileService.builtinSearch(root: root, query: "hello", caseInsensitive: false)
+        XCTAssertEqual(r.matches.count, 1)
+        XCTAssertEqual(r.matches[0].path, "a.txt")
+        XCTAssertEqual(r.matches[0].line, 1)
+        let ci = FileService.builtinSearch(root: root, query: "hello", caseInsensitive: true)
+        XCTAssertEqual(ci.matches.count, 2)
+    }
+
+    func testSearchFindsMatchesEndToEnd() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try "needle here\n".write(toFile: "\(root)/x.txt", atomically: true, encoding: .utf8)
+        let r = await FileService.search(root: root, query: "needle", regex: false, caseInsensitive: false)
+        XCTAssertTrue(r.matches.contains { $0.path == "x.txt" && $0.line == 1 && $0.text.contains("needle") })
+        let empty = await FileService.search(root: root, query: "", regex: false, caseInsensitive: false)
+        XCTAssertTrue(empty.matches.isEmpty)
+    }
+
     func testSymlinkEscapeBlocked() async throws {
         let root = try tmpRoot()
         let outside = try tmpRoot()

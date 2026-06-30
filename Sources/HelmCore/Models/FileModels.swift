@@ -51,6 +51,19 @@ public struct FileOpResult: Sendable, Equatable, Codable {
     }
 }
 
+public struct SearchMatch: Sendable, Equatable, Codable {
+    public var path: String
+    public var line: Int
+    public var text: String
+    public init(path: String, line: Int, text: String) { self.path = path; self.line = line; self.text = text }
+}
+
+public struct SearchResult: Sendable, Equatable, Codable {
+    public var matches: [SearchMatch]
+    public var truncated: Bool
+    public init(matches: [SearchMatch] = [], truncated: Bool = false) { self.matches = matches; self.truncated = truncated }
+}
+
 /// JSON encoder for the file API — snake_case wire format, matching the Rust serde output.
 public enum FileJSON {
     public static func encode<T: Encodable>(_ value: T) -> Data {
