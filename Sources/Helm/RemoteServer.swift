@@ -118,6 +118,16 @@ final class RemoteServer {
     }
 
     private func routes() {
+        server.middleware.append { request in
+            guard request.path.hasPrefix("/vs/") else { return nil }
+            var rel = String(request.path.dropFirst(4))
+            if let q = rel.firstIndex(of: "?") { rel = String(rel[..<q]) }
+            guard RemoteServer.monacoRelOk(rel), let data = RemoteAssets.monacoAsset(rel) else {
+                return RemoteServer.http(Data("not found".utf8), "text/plain", status: 404, reason: "Not Found")
+            }
+            return RemoteServer.http(data, RemoteServer.monacoCT(rel))
+        }
+
         server["/"] = { [weak self] _ in
             RemoteServer.http(Data((self?.pageHTML ?? "").utf8), "text/html; charset=utf-8")
         }
@@ -312,6 +322,24 @@ final class RemoteServer {
 
     private func gitForbidden() -> HttpResponse {
         RemoteServer.http(Data("forbidden".utf8), "text/plain", status: 403, reason: "Forbidden")
+    }
+
+    nonisolated static func monacoRelOk(_ rel: String) -> Bool {
+        if rel.isEmpty || rel.hasPrefix("/") || rel.contains("\\") || rel.contains(":") { return false }
+        for seg in rel.split(separator: "/", omittingEmptySubsequences: false) {
+            if seg.isEmpty || seg == ".." || seg == "." { return false }
+            if !seg.allSatisfy({ ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "." || $0 == "_" || $0 == "-" }) { return false }
+        }
+        return true
+    }
+
+    nonisolated static func monacoCT(_ rel: String) -> String {
+        if rel.hasSuffix(".js") { return "application/javascript" }
+        if rel.hasSuffix(".css") { return "text/css" }
+        if rel.hasSuffix(".ttf") { return "font/ttf" }
+        if rel.hasSuffix(".json") { return "application/json" }
+        if rel.hasSuffix(".svg") { return "image/svg+xml" }
+        return "application/octet-stream"
     }
 
     nonisolated static func sanitize(_ s: String, root: String) -> String {

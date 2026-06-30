@@ -15,6 +15,20 @@ enum RemoteAssets {
     static let xtermCSS = load("xterm.css", "https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css")
     static let xtermFitJS = load("xterm-addon-fit.js", "https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js")
 
+    /// Return the cached Monaco file bytes, downloading once from jsdelivr and caching to disk.
+    /// (Data-based, unlike the String `load` — Monaco includes binary assets such as fonts.)
+    static func monacoAsset(_ rel: String) -> Data? {
+        let path = vendorDir.appendingPathComponent("monaco", isDirectory: true).appendingPathComponent(rel)
+        if let d = try? Data(contentsOf: path), !d.isEmpty { return d }
+        try? FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let url = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.0/min/vs/" + rel
+        let curl = ["/usr/bin/curl", "/opt/homebrew/bin/curl"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/curl"
+        _ = ProcessRunner.run(executable: curl, arguments: ["-fsSL", url, "-o", path.path])
+        guard let d = try? Data(contentsOf: path), !d.isEmpty else { return nil }
+        return d
+    }
+
     private static func load(_ name: String, _ url: String) -> String? {
         let path = vendorDir.appendingPathComponent(name)
         if let data = try? Data(contentsOf: path), !data.isEmpty,
