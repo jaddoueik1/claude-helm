@@ -171,4 +171,36 @@ final class FileServiceTests: XCTestCase {
         XCTAssertFalse(r.ok)
         XCTAssertEqual(r.content, "")
     }
+
+    func testFormatterArgvAllowlist() {
+        XCTAssertEqual(FileService.formatterArgv(ext: "js", abs: "/p/a.js"), ["prettier", "--stdin-filepath", "/p/a.js"])
+        XCTAssertEqual(FileService.formatterArgv(ext: "py", abs: "/p/a.py"), ["black", "-q", "-"])
+        XCTAssertEqual(FileService.formatterArgv(ext: "rs", abs: "/p/a.rs"), ["rustfmt", "--emit", "stdout"])
+        XCTAssertEqual(FileService.formatterArgv(ext: "cpp", abs: "/p/a.cpp"), ["clang-format", "--assume-filename=/p/a.cpp"])
+        XCTAssertNil(FileService.formatterArgv(ext: "txt", abs: "/p/a.txt"))
+        XCTAssertNil(FileService.formatterArgv(ext: "", abs: "/p/a"))
+    }
+
+    func testFormatUnknownExtensionIsNotOk() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let r = await FileService.format(root: root, rel: "notes.txt", content: "hello")
+        XCTAssertFalse(r.ok)
+        XCTAssertEqual(r.formatted, "")
+        XCTAssertFalse(r.stderr.isEmpty)
+        let esc = await FileService.format(root: root, rel: "../escape.rs", content: "fn x(){}")
+        XCTAssertFalse(esc.ok)
+    }
+
+    func testFormatRunsRustfmtWhenAvailable() async throws {
+        // rustfmt resolves via the inherited shell PATH (Rust toolchain). Skip if unavailable.
+        let probe = ProcessRunner.run(executable: "/usr/bin/env", arguments: ["rustfmt", "--version"], currentDirectory: NSTemporaryDirectory())
+        guard probe.exitCode == 0 else { return }
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let r = await FileService.format(root: root, rel: "a.rs", content: "fn  main( ){let x=1;}")
+        XCTAssertTrue(r.ok, r.stderr)
+        XCTAssertTrue(r.formatted.contains("fn main()"))
+        XCTAssertNotEqual(r.formatted, "fn  main( ){let x=1;}")
+    }
 }

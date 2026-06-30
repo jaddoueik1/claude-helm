@@ -299,4 +299,76 @@ public enum FileService {
             catch { return opErr(error.localizedDescription) }
         }
     }
+
+    /// Lower-cased extension of a relative path, or "" if none.
+    private static func extOf(_ rel: String) -> String { (rel as NSString).pathExtension.lowercased() }
+
+    /// Built-in extension → formatter argv allowlist (program first). `abs` is the sandbox-validated
+    /// absolute path, used only as a filename hint where the formatter needs it. nil for unknown extensions.
+    static func formatterArgv(ext: String, abs: String) -> [String]? {
+        switch ext {
+        case "js", "jsx", "ts", "tsx", "mjs", "cjs", "json", "css", "scss", "less",
+             "html", "vue", "md", "markdown", "yaml", "yml":
+            return ["prettier", "--stdin-filepath", abs]
+        case "py": return ["black", "-q", "-"]
+        case "rs": return ["rustfmt", "--emit", "stdout"]
+        case "go": return ["gofmt"]
+        case "c", "cc", "cpp", "cxx", "h", "hpp", "hh":
+            return ["clang-format", "--assume-filename=\(abs)"]
+        default: return nil
+        }
+    }
+
+    /// Run a filter via `/usr/bin/env <argv>`, feeding `stdin` and capturing stdout/stderr.
+    /// PATH is augmented with the project's node_modules/.bin and common bin dirs. nil if it can't launch.
+    /// stdin is written and stderr read on background queues so a large buffer can't deadlock against stdout.
+    private static func runFilter(argv: [String], stdin: Data, cwd: String, extraBin: String) -> (ok: Bool, out: Data, err: String)? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = argv
+        p.currentDirectoryURL = URL(fileURLWithPath: cwd)
+        var env = ProcessInfo.processInfo.environment
+        let path = env["PATH"] ?? "/usr/bin:/bin"
+        env["PATH"] = "\(extraBin):/opt/homebrew/bin:/usr/local/bin:\(path)"
+        p.environment = env
+        let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
+        p.standardInput = inPipe; p.standardOutput = outPipe; p.standardError = errPipe
+        do { try p.run() } catch { return nil }
+        DispatchQueue.global().async {
+            inPipe.fileHandleForWriting.write(stdin)
+            try? inPipe.fileHandleForWriting.close()
+        }
+        var errData = Data()
+        let sem = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            sem.signal()
+        }
+        let out = outPipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        sem.wait()
+        return (p.terminationStatus == 0, out, String(decoding: errData, as: UTF8.self))
+    }
+
+    /// Format `content` with the language's formatter (chosen from the extension allowlist), feeding the
+    /// buffer on stdin and returning the formatted text. Never reads or writes the file on disk.
+    public static func format(root: String, rel: String, content: String) async -> FileFormatResult {
+        await sync {
+            guard let joined = resolveInRoot(root: root, rel: rel), canonicalContained(root: root, joined: joined) else {
+                return FileFormatResult(ok: false, stderr: "path escapes project root")
+            }
+            let ext = extOf(rel)
+            guard let argv = formatterArgv(ext: ext, abs: joined) else {
+                return FileFormatResult(ok: false, stderr: "no formatter for .\(ext)")
+            }
+            guard let r = runFilter(argv: argv, stdin: Data(content.utf8), cwd: root, extraBin: "\(root)/node_modules/.bin") else {
+                return FileFormatResult(ok: false, stderr: "formatter not available")
+            }
+            // Guard against a formatter that exits 0 but emits nothing on non-empty input.
+            if r.ok && (!r.out.isEmpty || content.isEmpty) {
+                return FileFormatResult(ok: true, formatted: String(decoding: r.out, as: UTF8.self))
+            }
+            return FileFormatResult(ok: false, stderr: r.err.isEmpty ? "formatter failed" : r.err)
+        }
+    }
 }
