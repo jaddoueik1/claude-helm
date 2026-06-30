@@ -2,6 +2,9 @@ import Foundation
 
 public enum FileService {
     public static let maxFileBytes: Int = 2 * 1024 * 1024
+    public static let maxViewBytes: Int = 10 * 1024 * 1024
+    public static let maxList: Int = 20_000
+    private static let excludeDirs: Set<String> = [".git", "node_modules", "target", "build", "dist", ".build"]
 
     /// Lexical join + containment (reject absolute, drive letter, `..`). Mirrors the Rust `resolve_in_root`.
     public static func resolveInRoot(root: String, rel: String) -> String? {
@@ -76,12 +79,87 @@ public enum FileService {
             }
             let attrs = try? FileManager.default.attributesOfItem(atPath: joined)
             let size = (attrs?[.size] as? Int) ?? 0
-            if size > maxFileBytes { return FileReadResult(tooLarge: true) }
+            if size > maxViewBytes { return FileReadResult(tooLarge: true) }
+            let readOnly = size > maxFileBytes
             guard let data = FileManager.default.contents(atPath: joined) else { return readErr("cannot read file") }
             if data.contains(0) { return FileReadResult(binary: true) }
             guard let content = String(data: data, encoding: .utf8) else { return FileReadResult(binary: true) }
-            return FileReadResult(ok: true, content: content, mtime: mtime(joined))
+            return FileReadResult(ok: true, content: content, mtime: mtime(joined), readOnly: readOnly)
         }
+    }
+
+    private static func mimeFor(_ path: String) -> String {
+        switch (path as NSString).pathExtension.lowercased() {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "svg": return "image/svg+xml"
+        case "bmp": return "image/bmp"
+        case "ico": return "image/x-icon"
+        default: return "application/octet-stream"
+        }
+    }
+
+    public static func readBytes(root: String, rel: String) async -> FileBytesResult {
+        await sync {
+            guard let joined = resolveInRoot(root: root, rel: rel), canonicalContained(root: root, joined: joined) else {
+                return FileBytesResult(stderr: "path escapes project root")
+            }
+            let attrs = try? FileManager.default.attributesOfItem(atPath: joined)
+            let size = (attrs?[.size] as? Int) ?? 0
+            if size > maxViewBytes { return FileBytesResult(tooLarge: true) }
+            guard let data = FileManager.default.contents(atPath: joined) else { return FileBytesResult(stderr: "cannot read file") }
+            return FileBytesResult(ok: true, base64: data.base64EncodedString(), mime: mimeFor(rel))
+        }
+    }
+
+    public static func listAll(root: String) async -> FileListResult {
+        await sync {
+            // git ls-files (honors .gitignore) when it's a git repo
+            let git = ProcessRunner.run(executable: gitExecutable(),
+                                        arguments: ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard"],
+                                        currentDirectory: root)
+            if git.exitCode == 0 {
+                let paths = git.stdout.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+                if !paths.isEmpty { return capList(paths) }
+            }
+            // fallback: bounded recursive walk excluding heavy dirs
+            var out: [String] = []
+            var truncated = false
+            let fm = FileManager.default
+            var stack: [(String, String)] = [(root, "")]
+            while let (dir, rel) = stack.popLast() {
+                if out.count >= maxList { truncated = true; break }
+                guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+                for name in names {
+                    let childAbs = "\(dir)/\(name)"
+                    let childRel = rel.isEmpty ? name : "\(rel)/\(name)"
+                    var isDir: ObjCBool = false
+                    _ = fm.fileExists(atPath: childAbs, isDirectory: &isDir)
+                    if isDir.boolValue {
+                        if !excludeDirs.contains(name) { stack.append((childAbs, childRel)) }
+                    } else if out.count < maxList {
+                        out.append(childRel)
+                    } else {
+                        truncated = true
+                    }
+                }
+            }
+            return FileListResult(paths: out, truncated: truncated)
+        }
+    }
+
+    private static func gitExecutable() -> String {
+        ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/git"
+    }
+
+    private static func capList(_ paths: [String]) -> FileListResult {
+        var p = paths
+        let truncated = p.count > maxList
+        if truncated { p = Array(p.prefix(maxList)) }
+        return FileListResult(paths: p, truncated: truncated)
     }
 
     public static func write(root: String, rel: String, content: String) async -> FileOpResult {

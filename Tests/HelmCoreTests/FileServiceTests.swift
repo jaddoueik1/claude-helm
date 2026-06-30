@@ -41,10 +41,49 @@ final class FileServiceTests: XCTestCase {
         try Data([0, 1, 2, 3]).write(to: URL(fileURLWithPath: "\(root)/bin"))
         let b = await FileService.read(root: root, rel: "bin")
         XCTAssertTrue(b.binary); XCTAssertFalse(b.ok); XCTAssertEqual(b.content, "")
-        let big = Data(repeating: 97, count: Int(FileService.maxFileBytes) + 1)
+        // Over the view cap (10 MiB) → tooLarge; between edit cap and view cap → readOnly (tested separately)
+        let big = Data(repeating: 97, count: FileService.maxViewBytes + 1)
         try big.write(to: URL(fileURLWithPath: "\(root)/big"))
         let r = await FileService.read(root: root, rel: "big")
         XCTAssertTrue(r.tooLarge); XCTAssertFalse(r.ok); XCTAssertEqual(r.content, "")
+    }
+
+    func testReadMarksLargeFilesReadOnly() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try Data(repeating: 97, count: 3 * 1024 * 1024).write(to: URL(fileURLWithPath: "\(root)/big.txt"))
+        let r = await FileService.read(root: root, rel: "big.txt")
+        XCTAssertTrue(r.ok); XCTAssertTrue(r.readOnly); XCTAssertFalse(r.tooLarge)
+        XCTAssertEqual(r.content.count, 3 * 1024 * 1024)
+        try Data(repeating: 97, count: FileService.maxViewBytes + 1).write(to: URL(fileURLWithPath: "\(root)/huge.txt"))
+        let h = await FileService.read(root: root, rel: "huge.txt")
+        XCTAssertTrue(h.tooLarge); XCTAssertFalse(h.ok); XCTAssertEqual(h.content, "")
+    }
+
+    func testReadBytesBase64AndEscape() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try Data([0, 1, 2, 3]).write(to: URL(fileURLWithPath: "\(root)/p.png"))
+        let r = await FileService.readBytes(root: root, rel: "p.png")
+        XCTAssertTrue(r.ok); XCTAssertEqual(r.mime, "image/png")
+        XCTAssertEqual(Data(base64Encoded: r.base64), Data([0, 1, 2, 3]))
+        let bad = await FileService.readBytes(root: root, rel: "../escape")
+        XCTAssertFalse(bad.ok)
+    }
+
+    func testListAllWalksAndExcludes() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: "\(root)/src", withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: "\(root)/node_modules/pkg", withIntermediateDirectories: true)
+        try "x".write(toFile: "\(root)/src/main.swift", atomically: true, encoding: .utf8)
+        try "x".write(toFile: "\(root)/README.md", atomically: true, encoding: .utf8)
+        try "x".write(toFile: "\(root)/node_modules/pkg/index.js", atomically: true, encoding: .utf8)
+        let r = await FileService.listAll(root: root)
+        XCTAssertTrue(r.paths.contains("src/main.swift"))
+        XCTAssertTrue(r.paths.contains("README.md"))
+        XCTAssertFalse(r.paths.contains { $0.contains("node_modules") })
     }
 
     func testCreateRenameDeleteAndEscapeBlocked() async throws {

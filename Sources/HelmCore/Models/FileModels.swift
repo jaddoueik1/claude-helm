@@ -16,11 +16,29 @@ public struct FileReadResult: Sendable, Equatable, Codable {
     public var mtime: Int
     public var binary: Bool
     public var tooLarge: Bool
+    public var readOnly: Bool
     public var stderr: String
     public init(ok: Bool = false, content: String = "", mtime: Int = 0,
-                binary: Bool = false, tooLarge: Bool = false, stderr: String = "") {
+                binary: Bool = false, tooLarge: Bool = false, readOnly: Bool = false, stderr: String = "") {
         self.ok = ok; self.content = content; self.mtime = mtime
-        self.binary = binary; self.tooLarge = tooLarge; self.stderr = stderr
+        self.binary = binary; self.tooLarge = tooLarge; self.readOnly = readOnly; self.stderr = stderr
+    }
+}
+
+public struct FileListResult: Sendable, Equatable, Codable {
+    public var paths: [String]
+    public var truncated: Bool
+    public init(paths: [String] = [], truncated: Bool = false) { self.paths = paths; self.truncated = truncated }
+}
+
+public struct FileBytesResult: Sendable, Equatable, Codable {
+    public var ok: Bool
+    public var base64: String
+    public var mime: String
+    public var tooLarge: Bool
+    public var stderr: String
+    public init(ok: Bool = false, base64: String = "", mime: String = "", tooLarge: Bool = false, stderr: String = "") {
+        self.ok = ok; self.base64 = base64; self.mime = mime; self.tooLarge = tooLarge; self.stderr = stderr
     }
 }
 
