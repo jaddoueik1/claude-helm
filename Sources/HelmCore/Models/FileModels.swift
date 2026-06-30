@@ -45,9 +45,19 @@ public struct FileBytesResult: Sendable, Equatable, Codable {
 public struct FileOpResult: Sendable, Equatable, Codable {
     public var ok: Bool
     public var mtime: Int
+    public var trashed: Bool
     public var stderr: String
-    public init(ok: Bool = false, mtime: Int = 0, stderr: String = "") {
-        self.ok = ok; self.mtime = mtime; self.stderr = stderr
+    public init(ok: Bool = false, mtime: Int = 0, trashed: Bool = false, stderr: String = "") {
+        self.ok = ok; self.mtime = mtime; self.trashed = trashed; self.stderr = stderr
+    }
+}
+
+public struct FileFormatResult: Sendable, Equatable, Codable {
+    public var ok: Bool
+    public var formatted: String
+    public var stderr: String
+    public init(ok: Bool = false, formatted: String = "", stderr: String = "") {
+        self.ok = ok; self.formatted = formatted; self.stderr = stderr
     }
 }
 
