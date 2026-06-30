@@ -17,6 +17,7 @@ final class FileServiceTests: XCTestCase {
         XCTAssertNil(FileService.resolveInRoot(root: root, rel: "../etc/passwd"))
         XCTAssertNil(FileService.resolveInRoot(root: root, rel: "a/../../b"))
         XCTAssertNil(FileService.resolveInRoot(root: root, rel: "/etc/passwd"))
+        XCTAssertNil(FileService.resolveInRoot(root: root, rel: "a\u{0}b"))
     }
 
     func testWriteReadRoundTripAndListing() async throws {

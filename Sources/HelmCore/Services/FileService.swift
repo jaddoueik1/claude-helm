@@ -7,6 +7,7 @@ public enum FileService {
     public static func resolveInRoot(root: String, rel: String) -> String? {
         if rel.contains(":") { return nil }
         if rel.hasPrefix("/") || rel.hasPrefix("\\") { return nil } // absolute — API is project-relative only
+        if rel.contains("\u{0}") { return nil }
         let base = String(root.reversed().drop(while: { $0 == "/" }).reversed())
         var parts: [String] = []
         for seg in rel.split(whereSeparator: { $0 == "/" || $0 == "\\" }) {

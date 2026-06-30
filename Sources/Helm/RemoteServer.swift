@@ -315,7 +315,11 @@ final class RemoteServer {
     }
 
     nonisolated static func sanitize(_ s: String, root: String) -> String {
-        root.isEmpty ? s : s.replacingOccurrences(of: root, with: "<project>")
+        guard !root.isEmpty else { return s }
+        var out = s.replacingOccurrences(of: root, with: "<project>")
+        let canon = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
+        if canon != root { out = out.replacingOccurrences(of: canon, with: "<project>") }
+        return out
     }
 
     /// Resolve a project path from its id, on the main actor.
