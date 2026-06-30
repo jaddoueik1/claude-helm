@@ -203,4 +203,18 @@ final class FileServiceTests: XCTestCase {
         XCTAssertTrue(r.formatted.contains("fn main()"))
         XCTAssertNotEqual(r.formatted, "fn  main( ){let x=1;}")
     }
+
+    func testDeleteMovesFileToTrash() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let name = "gone-\(UUID().uuidString).txt"
+        try "bye".write(toFile: "\(root)/\(name)", atomically: true, encoding: .utf8)
+        let r = await FileService.delete(root: root, rel: name)
+        XCTAssertTrue(r.ok, r.stderr)
+        XCTAssertTrue(r.trashed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: "\(root)/\(name)"))
+        // root + escape still refused
+        let bad = await FileService.delete(root: root, rel: "/etc/passwd")
+        XCTAssertFalse(bad.ok)
+    }
 }

@@ -295,8 +295,10 @@ public enum FileService {
                 return opErr("path escapes project root")
             }
             if resolveInRoot(root: root, rel: rel) == resolveInRoot(root: root, rel: "") { return opErr("refusing to delete project root") }
-            do { try FileManager.default.removeItem(atPath: joined); return FileOpResult(ok: true) }
-            catch { return opErr(error.localizedDescription) }
+            do {
+                try FileManager.default.trashItem(at: URL(fileURLWithPath: joined), resultingItemURL: nil)
+                return FileOpResult(ok: true, trashed: true)
+            } catch { return opErr("could not move to Trash: \(error.localizedDescription)") }
         }
     }
 
