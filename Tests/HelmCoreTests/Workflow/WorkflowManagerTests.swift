@@ -43,4 +43,36 @@ final class WorkflowManagerTests: XCTestCase {
         let store = RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir))
         XCTAssertEqual(try store.load().id, runID)
     }
+
+    /// Simulate the Stop hook for every launched-but-not-yet-stopped session
+    /// until no new sessions appear — mirroring how real Stop hooks arrive.
+    private func drainStops(_ manager: WorkflowManager, _ launcher: FakeSessionLauncher) {
+        var stopped = Set<String>()
+        while true {
+            guard let next = launcher.launches.map(\.sessionID).first(where: { !stopped.contains($0) })
+            else { break }
+            stopped.insert(next)
+            manager.sessionStopped(sessionID: next)
+        }
+    }
+
+    func testFullRunSucceedsPersistsAndSubstitutesArtifactPath() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "voice"])
+
+        drainStops(manager, launcher)
+
+        XCTAssertEqual(manager.run(id: runID)?.status, .succeeded)
+        XCTAssertEqual(Set(launcher.launches.map(\.nodeID)), ["spec", "plan"])
+        // plan's prompt got spec's resolved absolute artifact path.
+        let planLaunch = launcher.launches.first { $0.nodeID == "plan" }!
+        XCTAssertTrue(planLaunch.prompt.contains(root.appendingPathComponent("spec.md").path))
+        // Persisted state is terminal + records the artifact.
+        let loaded = try RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir)).load()
+        XCTAssertEqual(loaded.status, .succeeded)
+        XCTAssertEqual(loaded.nodeRun(id: "spec")?.artifacts["spec"],
+                       root.appendingPathComponent("spec.md").path)
+    }
 }
