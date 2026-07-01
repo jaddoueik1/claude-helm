@@ -285,6 +285,7 @@ enum EditorWebApp {
   async function ensureFileList(){
     if(fileListCache) return fileListCache;
     const r=await api('/api/file/list-all?projectId='+encodeURIComponent(pid));
+    if(!r.ok) return { paths:[], truncated:false };
     let j={}; try{ j=await r.json(); }catch(_){}
     fileListCache={ paths: Array.isArray(j.paths)?j.paths:[], truncated: !!j.truncated };
     return fileListCache;
@@ -394,7 +395,7 @@ enum EditorWebApp {
     if(mod && !e.shiftKey && (e.key==='s'||e.key==='S')){ e.preventDefault(); saveActive(); }
     else if(mod && !e.shiftKey && (e.key==='p'||e.key==='P')){ e.preventDefault(); openQuickOpen(); }
     else if(mod && e.shiftKey && (e.key==='f'||e.key==='F')){ e.preventDefault(); openSearch(); }
-    else if(e.key==='Escape'){ closeOverlays(); }
+    else if(e.key==='Escape'){ if(document.getElementById('qo').classList.contains('show')||document.getElementById('sr').classList.contains('show')) closeOverlays(); }
   });
 
   window.MonacoEnvironment={ getWorkerUrl:function(){ return '/vs/base/worker/workerMain.js'; } };
