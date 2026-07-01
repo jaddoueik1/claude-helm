@@ -28,6 +28,7 @@ final class AppState {
         case diffs = "Source Control"
         case history = "History"
         case superpowers = "Superpowers"
+        case workflows = "Workflows"
         case editor = "Editor"
         case browser = "Browser"
         var id: String { rawValue }
@@ -37,6 +38,7 @@ final class AppState {
             case .diffs: return "arrow.triangle.branch"
             case .history: return "clock.arrow.circlepath"
             case .superpowers: return "sparkles"
+            case .workflows: return "point.3.connected.trianglepath.dotted"
             case .editor: return "pencil.and.outline"
             case .browser: return "globe"
             }
