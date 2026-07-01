@@ -123,8 +123,7 @@ public final class WorkflowEngine {
         var prompt = def.recipe.promptTemplate ?? ""
         for (key, value) in vars { prompt = prompt.replacingOccurrences(of: "{{\(key)}}", with: value) }
         if let skill = def.recipe.skill { prompt = "Use the \(skill) skill.\n\n" + prompt }
-        prompt += "\n\nWhen this task is fully complete, end your final message with " +
-                  "exactly this line and nothing after it:\nTask completed, uuid: \(completionToken)"
+        prompt += "\n\n" + WorkflowSentinel.instruction(token: completionToken)
         return prompt
     }
 
