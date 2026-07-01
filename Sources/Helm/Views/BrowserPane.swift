@@ -42,7 +42,7 @@ struct BrowserPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onChange(of: model.url) { _, newURL in
+        .onChange(of: model.url, initial: true) { _, newURL in
             address = newURL?.absoluteString ?? ""
         }
     }

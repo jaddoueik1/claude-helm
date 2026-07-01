@@ -11,7 +11,6 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
     let webView: WKWebView
 
     private(set) var url: URL?
-    private(set) var title: String = ""
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     private(set) var isLoading = false
@@ -44,7 +43,6 @@ final class BrowserModel: NSObject, WKNavigationDelegate {
 
     private func sync() {
         url = webView.url ?? url
-        title = webView.title ?? ""
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
         isLoading = webView.isLoading
