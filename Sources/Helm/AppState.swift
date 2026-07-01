@@ -680,45 +680,55 @@ final class AppState {
         location.scope == .global && BuiltInWorkflows.all[location.name] != nil
     }
 
+    /// Scopes whose directory for `scope` is exactly `url`'s own parent workflows dir,
+    /// so a `WorkflowWriter` built from them targets `url` itself. Used by edit-save and
+    /// delete, which have a file URL rather than a user-picked target.
+    private func scopesForFile(_ url: URL, scope: WorkflowScope) -> WorkflowScopes {
+        let support = WorkflowScopes.supportDir()
+        switch scope {
+        case .global:
+            return WorkflowScopes(supportDir: support, spaceID: nil, projectPath: nil)
+        case .space:
+            // <support>/spaces/<id>/workflows/<name>.yaml
+            let id = url.deletingLastPathComponent()   // .../workflows
+                .deletingLastPathComponent()            // .../<id>
+                .lastPathComponent
+            return WorkflowScopes(supportDir: support, spaceID: UUID(uuidString: id), projectPath: nil)
+        case .project:
+            // <project>/.helm/workflows/<name>.yaml
+            let projectPath = url.deletingLastPathComponent()   // .../workflows
+                .deletingLastPathComponent()                     // .../.helm
+                .deletingLastPathComponent()                     // <project>
+                .path
+            return WorkflowScopes(supportDir: support, spaceID: nil, projectPath: projectPath)
+        }
+    }
+
     /// Persist an authored/edited workflow. `project` supplies the project scope path;
-    /// `spaceID` the space scope. `overwriting` is set only when editing in place.
+    /// `spaceID` the space scope. `overwriting` is set only when editing in place — in
+    /// that case the destination is always the edited file's own scope (name and scope
+    /// are locked in the UI), not the picked targets, which are irrelevant for it.
     @discardableResult
     func saveWorkflow(_ document: WorkflowDocument,
                       scope: WorkflowScope,
                       project: Project?,
                       spaceID: UUID?,
                       overwriting: URL?) throws -> URL {
-        let scopes = WorkflowScopes(supportDir: WorkflowScopes.supportDir(),
+        let scopes: WorkflowScopes
+        if let editing = overwriting {
+            scopes = scopesForFile(editing, scope: scope)   // edit in place -> the original file
+        } else {
+            scopes = WorkflowScopes(supportDir: WorkflowScopes.supportDir(),
                                     spaceID: spaceID, projectPath: project?.path)
-        return try WorkflowWriter(scopes: scopes)
-            .save(document, scope: scope, overwriting: overwriting)
+        }
+        return try WorkflowWriter(scopes: scopes).save(document, scope: scope, overwriting: overwriting)
     }
 
     /// Delete an authored workflow. Builds a writer scoped to the file's own scope so
     /// the writer's containment invariant holds (it refuses deletes outside its dirs).
     func deleteWorkflow(_ location: WorkflowLocation) throws {
-        let support = WorkflowScopes.supportDir()
-        let scopes: WorkflowScopes
-        switch location.scope {
-        case .global:
-            scopes = WorkflowScopes(supportDir: support, spaceID: nil, projectPath: nil)
-        case .space:
-            // <support>/spaces/<id>/workflows/<name>.yaml
-            let id = location.url.deletingLastPathComponent()   // .../workflows
-                .deletingLastPathComponent()                     // .../<id>
-                .lastPathComponent
-            scopes = WorkflowScopes(supportDir: support,
-                                    spaceID: UUID(uuidString: id), projectPath: nil)
-        case .project:
-            // <project>/.helm/workflows/<name>.yaml
-            let projectPath = location.url
-                .deletingLastPathComponent()   // .../workflows
-                .deletingLastPathComponent()   // .../.helm
-                .deletingLastPathComponent()   // <project>
-                .path
-            scopes = WorkflowScopes(supportDir: support, spaceID: nil, projectPath: projectPath)
-        }
-        try WorkflowWriter(scopes: scopes).delete(at: location.url)
+        try WorkflowWriter(scopes: scopesForFile(location.url, scope: location.scope))
+            .delete(at: location.url)
     }
 
     /// Spaces available as save targets (for the space-scope picker).

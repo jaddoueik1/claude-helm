@@ -52,7 +52,9 @@ struct WorkflowBuilderSheet: View {
                     if !nameValid && !draft.name.isEmpty {
                         errorLine("Name must be lowercase letters, digits, or hyphens.")
                     }
-                    ForEach(errors.map(errorText), id: \.self) { errorLine($0) }
+                    ForEach(Array(errors.enumerated()), id: \.offset) { _, e in
+                        errorLine(errorText(e))
+                    }
                 }
                 .padding(16)
             }
@@ -190,7 +192,11 @@ struct WorkflowBuilderSheet: View {
                         if node.wrappedValue.needs.contains(pid) { node.wrappedValue.needs.remove(pid) }
                         else { node.wrappedValue.needs.insert(pid) }
                     } label: {
-                        Label(pid, systemImage: node.wrappedValue.needs.contains(pid) ? "checkmark" : "")
+                        if node.wrappedValue.needs.contains(pid) {
+                            Label(pid, systemImage: "checkmark")
+                        } else {
+                            Text(pid)
+                        }
                     }
                 }
             }
