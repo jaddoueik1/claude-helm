@@ -80,10 +80,13 @@ public struct WorkflowWriter {
     }
 
     public func delete(at url: URL) throws {
-        // Bound the blast radius without depending on how this writer was constructed:
-        // a definition file is a yaml/yml inside a directory named "workflows".
+        // Containment is the primary guard: `url` must resolve to somewhere under
+        // this writer's own scope dirs. The dir-name check is a cheap secondary
+        // sanity check, not a substitute — without containment, any writer could
+        // delete any `*/workflows/*.yaml` file on disk.
         guard isWorkflowFile(url),
-              url.deletingLastPathComponent().lastPathComponent == "workflows" else {
+              url.deletingLastPathComponent().lastPathComponent == "workflows",
+              isUnderManagedScope(url) else {
             throw WriteError.notManaged(url)
         }
         let name = url.deletingPathExtension().lastPathComponent
@@ -113,4 +116,12 @@ public struct WorkflowWriter {
     private func canonical(_ url: URL) -> URL { url.resolvingSymlinksInPath() }
 
     private func isWorkflowFile(_ url: URL) -> Bool { ["yaml", "yml"].contains(url.pathExtension) }
+
+    /// True when `url` (symlink-resolved) lives under one of this writer's scope dirs.
+    private func isUnderManagedScope(_ url: URL) -> Bool {
+        let target = canonical(url).path
+        return [scopes.globalDir, scopes.spaceDir, scopes.projectDir]
+            .compactMap { $0 }
+            .contains { target.hasPrefix(canonical($0).path + "/") }
+    }
 }

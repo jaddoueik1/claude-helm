@@ -144,13 +144,19 @@ final class WorkflowWriterTests: XCTestCase {
         }
     }
 
-    func testDeleteThroughGlobalOnlyWriterRemovesProjectScopedFile() throws {
-        // AppState.deleteWorkflow builds a writer with nil project/space and only a URL;
-        // a project-scoped delete must still succeed (containment is dir-name based).
+    func testDeleteRefusesFileOutsideThisWritersScopes() throws {
+        // A global-only writer must NOT delete a project-scoped file — containment is a
+        // security invariant. (AppState builds a writer scoped to the file instead.)
         let saved = try writer().save(doc("proj-flow"), scope: .project)
         let globalOnly = WorkflowWriter(scopes: WorkflowScopes(
             supportDir: support, spaceID: nil, projectPath: nil))
-        try globalOnly.delete(at: saved)
+        XCTAssertThrowsError(try globalOnly.delete(at: saved)) {
+            guard case .notManaged = ($0 as? WorkflowWriter.WriteError) else {
+                return XCTFail("expected .notManaged, got \($0)")
+            }
+        }
+        // A writer scoped to the project deletes it fine.
+        try writer().delete(at: saved)
         XCTAssertFalse(FileManager.default.fileExists(atPath: saved.path))
     }
 }

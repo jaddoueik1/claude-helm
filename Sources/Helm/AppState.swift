@@ -694,10 +694,31 @@ final class AppState {
             .save(document, scope: scope, overwriting: overwriting)
     }
 
-    func deleteWorkflow(at url: URL) throws {
-        let scopes = WorkflowScopes(supportDir: WorkflowScopes.supportDir(),
-                                    spaceID: nil, projectPath: nil)
-        try WorkflowWriter(scopes: scopes).delete(at: url)
+    /// Delete an authored workflow. Builds a writer scoped to the file's own scope so
+    /// the writer's containment invariant holds (it refuses deletes outside its dirs).
+    func deleteWorkflow(_ location: WorkflowLocation) throws {
+        let support = WorkflowScopes.supportDir()
+        let scopes: WorkflowScopes
+        switch location.scope {
+        case .global:
+            scopes = WorkflowScopes(supportDir: support, spaceID: nil, projectPath: nil)
+        case .space:
+            // <support>/spaces/<id>/workflows/<name>.yaml
+            let id = location.url.deletingLastPathComponent()   // .../workflows
+                .deletingLastPathComponent()                     // .../<id>
+                .lastPathComponent
+            scopes = WorkflowScopes(supportDir: support,
+                                    spaceID: UUID(uuidString: id), projectPath: nil)
+        case .project:
+            // <project>/.helm/workflows/<name>.yaml
+            let projectPath = location.url
+                .deletingLastPathComponent()   // .../workflows
+                .deletingLastPathComponent()   // .../.helm
+                .deletingLastPathComponent()   // <project>
+                .path
+            scopes = WorkflowScopes(supportDir: support, spaceID: nil, projectPath: projectPath)
+        }
+        try WorkflowWriter(scopes: scopes).delete(at: location.url)
     }
 
     /// Spaces available as save targets (for the space-scope picker).
