@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import AppKit
 import HelmCore
 
 /// An open terminal tab for a live `claude` session within a project.
@@ -27,6 +28,7 @@ final class AppState {
         case diffs = "Source Control"
         case history = "History"
         case editor = "Editor"
+        case browser = "Browser"
         var id: String { rawValue }
         var symbol: String {
             switch self {
@@ -34,6 +36,7 @@ final class AppState {
             case .diffs: return "arrow.triangle.branch"
             case .history: return "clock.arrow.circlepath"
             case .editor: return "pencil.and.outline"
+            case .browser: return "globe"
             }
         }
     }
@@ -45,6 +48,10 @@ final class AppState {
 
     var selection: Selection? = .dashboard
     var detailTab: DetailTab = .session
+    /// Per-project in-app browser (owns its WKWebView; kept across tab switches).
+    var browsers: [UUID: BrowserModel] = [:]
+    /// Most recently detected localhost dev-server URL per project (drives the banner).
+    var detectedServer: [UUID: URL] = [:]
     /// The active session expanded inline on the Dashboard (terminal + usage).
     var dashboardSessionID: String?
 
@@ -419,6 +426,39 @@ final class AppState {
             return workspace.project(withID: id)
         }
         return nil
+    }
+
+    /// Resolve a project id to a `Project`, including the built-in assistant.
+    func project(for id: UUID) -> Project? {
+        if id == Self.assistantID { return assistantProject }
+        return workspace.project(withID: id)
+    }
+
+    /// The lazily-created browser model for a project.
+    func browser(for project: Project) -> BrowserModel {
+        if let existing = browsers[project.id] { return existing }
+        let model = BrowserModel()
+        browsers[project.id] = model
+        return model
+    }
+
+    /// Single funnel for every link source. In-app-eligible links load in the
+    /// project's Browser tab; everything else (or an explicit override) opens in
+    /// the system browser.
+    func openLink(_ url: URL, in project: Project, override systemBrowser: Bool = false) {
+        guard !systemBrowser, LinkClassifier.isInAppEligible(url) else {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        browser(for: project).load(url)
+        selection = .project(project.id)
+        detailTab = .browser
+    }
+
+    /// Convenience used by terminal callbacks that only carry a project id.
+    func openLink(_ url: URL, projectID: UUID) {
+        guard let project = project(for: projectID) else { return }
+        openLink(url, in: project)
     }
 
     func select(project: Project) {
