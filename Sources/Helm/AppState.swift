@@ -19,6 +19,7 @@ struct TerminalTab: Identifiable, Hashable {
 final class AppState {
     enum Selection: Hashable {
         case dashboard
+        case workflows
         case space(UUID)
         case project(UUID)
     }
@@ -28,6 +29,7 @@ final class AppState {
         case diffs = "Source Control"
         case history = "History"
         case superpowers = "Superpowers"
+        case workflows = "Workflows"
         case editor = "Editor"
         case browser = "Browser"
         var id: String { rawValue }
@@ -37,6 +39,7 @@ final class AppState {
             case .diffs: return "arrow.triangle.branch"
             case .history: return "clock.arrow.circlepath"
             case .superpowers: return "sparkles"
+            case .workflows: return "point.3.connected.trianglepath.dotted"
             case .editor: return "pencil.and.outline"
             case .browser: return "globe"
             }
@@ -114,6 +117,9 @@ final class AppState {
                 store.spaces.flatMap(\.projects).first { $0.path == path }
             })
         self.workflows = WorkflowManager(launcher: launcher)
+        launcher.onLaunched = { [weak self] launch, nodeID in
+            self?.recordWorkflowSession(launch: launch, nodeID: nodeID)
+        }
         terminals.onProcessTerminated = { [weak self] sessionID, code in
             Task { @MainActor in self?.handleProcessTermination(sessionID: sessionID, exitCode: code) }
         }
@@ -608,6 +614,59 @@ final class AppState {
                            projectRoot: URL(fileURLWithPath: project.path), inputs: inputs)
     }
 
+    /// Workflows available to launch from a project's tab: project › space › global.
+    func availableWorkflows(forProject project: Project) -> [WorkflowLocation] {
+        let spaceID = workspace.spaces.first { $0.projects.contains { $0.id == project.id } }?.id
+        let scopes = WorkflowScopes(supportDir: WorkflowScopes.supportDir(),
+                                    spaceID: spaceID, projectPath: project.path)
+        return WorkflowResolver(globalDir: scopes.globalDir,
+                                spaceDir: scopes.spaceDir, projectDir: scopes.projectDir).list()
+    }
+
+    /// Workflows available from mission control: global + every space (project-scoped
+    /// workflows are launched from their project's tab).
+    func availableWorkflowsForMissionControl() -> [WorkflowLocation] {
+        let base = WorkflowScopes.supportDir()
+        var out = WorkflowResolver(globalDir: base.appendingPathComponent("workflows"),
+                                   spaceDir: nil, projectDir: nil).list()
+        for space in workspace.spaces {
+            let dir = base.appendingPathComponent("spaces/\(space.id.uuidString)/workflows")
+            // Pass as spaceDir so the resolver tags these `.space` itself — the
+            // WorkflowLocation memberwise init is internal to HelmCore.
+            out += WorkflowResolver(globalDir: nil, spaceDir: dir, projectDir: nil).list()
+        }
+        // No cross-scope/space dedup: a global `x` and a space's `x` (or two
+        // different spaces' `x`) are distinct launchables with different target-project
+        // sets. The scope pill disambiguates; deduping by name would silently hide some.
+        return out.sorted { $0.name < $1.name }
+    }
+
+    /// Projects a workflow may run in: project → its own project; space → that
+    /// space's projects; global → all projects.
+    func eligibleProjects(for location: WorkflowLocation) -> [Project] {
+        switch location.scope {
+        case .global: return workspace.spaces.flatMap(\.projects)
+        case .space:
+            let spaceID = location.url.pathComponents.dropLast(2).last.flatMap { UUID(uuidString: $0) }
+            return workspace.spaces.first { $0.id == spaceID }?.projects ?? workspace.spaces.flatMap(\.projects)
+        case .project:
+            // Anchor on the workflows segment so a sibling project whose path is a
+            // string prefix (proj vs proj-v2) isn't matched.
+            return workspace.spaces.flatMap(\.projects)
+                .filter { location.url.path.hasPrefix($0.path + "/.helm/workflows/") }
+        }
+    }
+
+    /// Run the *selected* workflow file in the chosen project (no re-resolution by name).
+    /// No navigation — the sheet is always presented from a workflows surface that
+    /// observes `workflows.runs` and shows the new run.
+    func startWorkflow(_ location: WorkflowLocation, in project: Project, inputs: [String: String]) {
+        guard let yaml = try? String(contentsOf: location.url, encoding: .utf8),
+              let document = try? WorkflowParser.parse(yaml: yaml) else { return }
+        workflows.startRun(document: document,
+                           projectRoot: URL(fileURLWithPath: project.path), inputs: inputs)
+    }
+
     // MARK: - Transcript + git refresh
 
     func startWatching(project: Project) {
@@ -684,6 +743,15 @@ final class AppState {
             return workspace.project(withID: running.projectID)
         }
         return nil
+    }
+
+    /// Make a workflow-launched session openable from the run view without
+    /// stealing focus: record a terminal tab, but don't change tab/selection.
+    func recordWorkflowSession(launch: SessionLaunch, nodeID: String) {
+        guard launches[launch.sessionID] == nil else { return }
+        let tab = TerminalTab(id: launch.sessionID, launch: launch, title: "workflow: \(nodeID)")
+        openTerminals[launch.projectID, default: []].append(tab)
+        launches[tab.id] = (launch.projectID, tab)
     }
 
     /// Navigates to a specific session's live terminal so you can watch what

@@ -16,6 +16,9 @@ final class TerminalSessionLauncher: @MainActor SessionLauncher {
     /// (re-openable tab, termination-driven git/transcript refresh) lands with
     /// the Phase 1C UI.
     private let projectForPath: (String) -> Project?
+    /// Called after a node's session launch is built + started, so the host can
+    /// make it openable (record a terminal tab). Passes the launch + node id.
+    var onLaunched: ((SessionLaunch, String) -> Void)?
 
     init(sessions: SessionManager, terminals: TerminalController,
          projectForPath: @escaping (String) -> Project?) {
@@ -47,5 +50,6 @@ final class TerminalSessionLauncher: @MainActor SessionLauncher {
         }
         sessions.register(launch: launch, title: "workflow: \(nodeLaunch.nodeID)", isResume: false)
         terminals.sessionIO(launch: launch)   // starts the PTY process now
+        onLaunched?(launch, nodeLaunch.nodeID)
     }
 }

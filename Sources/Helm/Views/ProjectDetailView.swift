@@ -110,6 +110,8 @@ struct ProjectDetailView: View {
                 }
             case .superpowers:
                 SuperpowersView(project: project)
+            case .workflows:
+                WorkflowsTabView(project: project)
             case .editor:
                 Color.clear
             case .browser:

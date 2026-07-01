@@ -23,6 +23,11 @@ struct SidebarView: View {
                         app.selectAssistant()
                     }
 
+                    navRow(title: "Workflows", systemImage: "point.3.connected.trianglepath.dotted",
+                           selected: app.selection == .workflows) {
+                        app.selection = .workflows
+                    }
+
                     ForEach(app.workspace.spaces) { space in
                         sectionLabel(space)
                         ForEach(space.projects) { project in
