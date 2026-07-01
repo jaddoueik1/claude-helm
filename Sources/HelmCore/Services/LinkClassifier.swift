@@ -38,10 +38,12 @@ public enum LinkClassifier {
 
     /// Extract localhost dev-server URLs (a port is required) from one line of
     /// terminal output, after stripping ANSI escape codes.
+    private static let serverURLRegex = try? NSRegularExpression(
+        pattern: #"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+(?:/[^\s'"<>)\]]*)?"#)
+
     public static func detectServerURLs(in line: String) -> [URL] {
         let clean = stripANSI(line)
-        let pattern = #"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+(?:/[^\s'"<>)\]]*)?"#
-        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let re = serverURLRegex else { return [] }
         let ns = clean as NSString
         let matches = re.matches(in: clean, range: NSRange(location: 0, length: ns.length))
         var seen = Set<String>()
@@ -58,10 +60,11 @@ public enum LinkClassifier {
 
     /// Remove CSI escape sequences (e.g. color codes) so URLs embedded in colored
     /// terminal output are matchable.
+    // CSI: ESC [ , parameter bytes 0x30–0x3F, intermediate bytes 0x20–0x2F, final byte 0x40–0x7E.
+    private static let ansiRegex = try? NSRegularExpression(pattern: "\u{1B}\\[[0-?]*[ -/]*[@-~]")
+
     static func stripANSI(_ s: String) -> String {
-        // CSI: ESC [ , parameter bytes 0x30–0x3F, intermediate bytes 0x20–0x2F, final byte 0x40–0x7E.
-        let pattern = "\u{1B}\\[[0-?]*[ -/]*[@-~]"
-        guard let re = try? NSRegularExpression(pattern: pattern) else { return s }
+        guard let re = ansiRegex else { return s }
         let ns = s as NSString
         return re.stringByReplacingMatches(in: s,
                                            range: NSRange(location: 0, length: ns.length),

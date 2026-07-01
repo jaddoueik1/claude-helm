@@ -110,7 +110,10 @@ final class AppState {
             Task { @MainActor in self?.openLink(url, projectID: projectID) }
         }
         terminals.onDetectServer = { [weak self] projectID, url in
-            Task { @MainActor in self?.detectedServer[projectID] = url }
+            Task { @MainActor in
+                guard let self, self.detectedServer[projectID] != url else { return }
+                self.detectedServer[projectID] = url
+            }
         }
     }
 

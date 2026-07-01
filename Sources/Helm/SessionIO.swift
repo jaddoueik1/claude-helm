@@ -26,8 +26,6 @@ final class SessionIO: NSObject, LocalProcessDelegate, TerminalViewDelegate {
     /// Rolling buffer of the current (incomplete) output line, scanned for dev-server URLs.
     private var lineBuffer = [UInt8]()
     private let lineBufferCap = 8192
-    /// URLs already reported this session, so we don't re-announce on every reprint.
-    private var reportedServers = Set<String>()
 
     var onTerminated: ((Int32) -> Void)?
     /// Routes a clicked terminal link (set by TerminalController). When unset,
@@ -123,11 +121,7 @@ final class SessionIO: NSObject, LocalProcessDelegate, TerminalViewDelegate {
                 if !lineBuffer.isEmpty {
                     let line = String(decoding: lineBuffer, as: UTF8.self)
                     lineBuffer.removeAll(keepingCapacity: true)
-                    for url in LinkClassifier.detectServerURLs(in: line) {
-                        if reportedServers.insert(url.absoluteString).inserted {
-                            found.append(url)
-                        }
-                    }
+                    found.append(contentsOf: LinkClassifier.detectServerURLs(in: line))
                 }
             } else {
                 lineBuffer.append(b)
