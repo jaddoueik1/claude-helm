@@ -114,8 +114,6 @@ final class AppState {
                 store.spaces.flatMap(\.projects).first { $0.path == path }
             })
         self.workflows = WorkflowManager(launcher: launcher)
-        WorkflowInstaller(globalDir: WorkflowScopes.supportDir()
-            .appendingPathComponent("workflows", isDirectory: true)).installIfNeeded()
         terminals.onProcessTerminated = { [weak self] sessionID, code in
             Task { @MainActor in self?.handleProcessTermination(sessionID: sessionID, exitCode: code) }
         }
@@ -137,6 +135,9 @@ final class AppState {
         if remoteServer == nil { remoteServer = RemoteServer(app: self) }
         HookBridge.install(token: remoteServer!.token, port: remoteServer!.port)
         sessions.settingsPath = HookBridge.settingsURL.path
+        // Install built-in workflows once the support dir is being set up at launch.
+        WorkflowInstaller(globalDir: WorkflowScopes.supportDir()
+            .appendingPathComponent("workflows", isDirectory: true)).installIfNeeded()
         let env = await Task.detached(priority: .userInitiated) {
             ShellEnvironment.resolve()
         }.value

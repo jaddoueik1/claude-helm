@@ -9,8 +9,12 @@ import HelmCore
 final class TerminalSessionLauncher: @MainActor SessionLauncher {
     private let sessions: SessionManager
     private let terminals: TerminalController
-    /// Resolve the real `Project` for a working directory so session→project
-    /// bookkeeping (git refresh, transcripts) stays correct.
+    /// Resolve the real `Project` for a working directory when it belongs to the
+    /// workspace, so per-project bookkeeping can attach. Best-effort: a workflow
+    /// session is registered with `SessionManager` but not yet added to
+    /// `AppState.openTerminals`, so full parity with a hand-started session
+    /// (re-openable tab, termination-driven git/transcript refresh) lands with
+    /// the Phase 1C UI.
     private let projectForPath: (String) -> Project?
 
     init(sessions: SessionManager, terminals: TerminalController,
@@ -21,6 +25,9 @@ final class TerminalSessionLauncher: @MainActor SessionLauncher {
     }
 
     func launch(_ nodeLaunch: NodeLaunch) {
+        // Falls back to a synthesized project for a path outside the workspace
+        // (e.g. the assistant dir). The run still executes — routing is keyed by
+        // sessionID, not project — but such a session won't surface per-project.
         let project = projectForPath(nodeLaunch.workingDirectory)
             ?? Project(name: URL(fileURLWithPath: nodeLaunch.workingDirectory).lastPathComponent,
                        path: nodeLaunch.workingDirectory)
@@ -30,7 +37,14 @@ final class TerminalSessionLauncher: @MainActor SessionLauncher {
             model: nodeLaunch.params.model,
             permissionMode: nodeLaunch.params.permissionMode?.sessionMode ?? .default,
             sessionID: nodeLaunch.sessionID
-        ) else { return }
+        ) else {
+            // No usable `claude` binary: the engine already marked this node
+            // `.running`, and the Stop hook is its only exit — so a dropped launch
+            // would strand the run silently. Surface it. A launch-failure event
+            // that lets the engine mark the node `.failed` is a Phase 1C/2 follow-up.
+            Diagnostics.log("workflow: dropped launch for node \(nodeLaunch.nodeID) — no claude binary resolved")
+            return
+        }
         sessions.register(launch: launch, title: "workflow: \(nodeLaunch.nodeID)", isResume: false)
         terminals.sessionIO(launch: launch)   // starts the PTY process now
     }
