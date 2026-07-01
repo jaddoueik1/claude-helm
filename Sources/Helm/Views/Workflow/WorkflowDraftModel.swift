@@ -60,7 +60,7 @@ struct WorkflowDraftModel: Equatable {
         WorkflowDocument(
             name: name,
             description: descriptionText.isEmpty ? nil : descriptionText,
-            params: params.map {
+            params: params.filter { !$0.name.isEmpty }.map {
                 RunInput(name: $0.name, prompt: $0.prompt.isEmpty ? $0.name : $0.prompt, required: $0.required)
             },
             nodes: nodes.map { n in
