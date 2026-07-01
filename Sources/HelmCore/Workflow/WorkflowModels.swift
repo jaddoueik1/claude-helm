@@ -126,7 +126,7 @@ public struct ArtifactBinding: Codable, Sendable, Equatable {
 
 /// One node in a workflow. Param fields are decoded from the node's top level
 /// (e.g. `model: opus` is a sibling of `id`), not a nested `params` key.
-public struct NodeDef: Decodable, Sendable, Equatable {
+public struct NodeDef: Codable, Sendable, Equatable {
     public var id: String
     public var needs: [String]
     public var type: NodeType
@@ -161,10 +161,23 @@ public struct NodeDef: Decodable, Sendable, Equatable {
         self.id = id; self.needs = needs; self.type = type; self.recipe = recipe
         self.params = params; self.inputs = inputs; self.outputs = outputs; self.gate = gate
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        if !needs.isEmpty { try c.encode(needs, forKey: .needs) }
+        if type != .session { try c.encode(type, forKey: .type) }
+        try c.encode(recipe, forKey: .recipe)
+        if !inputs.isEmpty { try c.encode(inputs, forKey: .inputs) }
+        if !outputs.isEmpty { try c.encode(outputs, forKey: .outputs) }
+        if gate != .auto { try c.encode(gate, forKey: .gate) }
+        // Param fields live at the node's top level (same as decode).
+        try params.encode(to: encoder)
+    }
 }
 
 /// A launch-time parameter the user supplies (`feature`).
-public struct RunInput: Decodable, Sendable, Equatable {
+public struct RunInput: Codable, Sendable, Equatable {
     public var name: String
     public var prompt: String
     public var required: Bool
@@ -181,10 +194,17 @@ public struct RunInput: Decodable, Sendable, Equatable {
     public init(name: String, prompt: String, required: Bool = false) {
         self.name = name; self.prompt = prompt; self.required = required
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(prompt, forKey: .prompt)
+        try c.encode(required, forKey: .required)
+    }
 }
 
 /// A parsed workflow definition.
-public struct WorkflowDocument: Decodable, Sendable, Equatable {
+public struct WorkflowDocument: Codable, Sendable, Equatable {
     public var apiVersion: String
     public var name: String
     public var version: Int
@@ -214,5 +234,16 @@ public struct WorkflowDocument: Decodable, Sendable, Equatable {
         self.apiVersion = apiVersion; self.name = name; self.version = version
         self.description = description; self.defaults = defaults
         self.params = params; self.nodes = nodes
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(apiVersion, forKey: .apiVersion)
+        try c.encode(name, forKey: .name)
+        try c.encode(version, forKey: .version)
+        try c.encodeIfPresent(description, forKey: .description)
+        if defaults != ParamSet() { try c.encode(defaults, forKey: .defaults) }
+        if !params.isEmpty { try c.encode(params, forKey: .params) }
+        try c.encode(nodes, forKey: .nodes)
     }
 }
