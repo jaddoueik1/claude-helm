@@ -611,6 +611,57 @@ final class AppState {
                            projectRoot: URL(fileURLWithPath: project.path), inputs: inputs)
     }
 
+    /// Workflows available to launch from a project's tab: project › space › global.
+    func availableWorkflows(forProject project: Project) -> [WorkflowLocation] {
+        let spaceID = workspace.spaces.first { $0.projects.contains { $0.id == project.id } }?.id
+        let scopes = WorkflowScopes(supportDir: WorkflowScopes.supportDir(),
+                                    spaceID: spaceID, projectPath: project.path)
+        return WorkflowResolver(globalDir: scopes.globalDir,
+                                spaceDir: scopes.spaceDir, projectDir: scopes.projectDir).list()
+    }
+
+    /// Workflows available from mission control: global + every space (project-scoped
+    /// workflows are launched from their project's tab).
+    func availableWorkflowsForMissionControl() -> [WorkflowLocation] {
+        let base = WorkflowScopes.supportDir()
+        var out = WorkflowResolver(globalDir: base.appendingPathComponent("workflows"),
+                                   spaceDir: nil, projectDir: nil).list()
+        for space in workspace.spaces {
+            let dir = base.appendingPathComponent("spaces/\(space.id.uuidString)/workflows")
+            // Pass as spaceDir so the resolver tags these `.space` itself — the
+            // WorkflowLocation memberwise init is internal to HelmCore.
+            out += WorkflowResolver(globalDir: nil, spaceDir: dir, projectDir: nil).list()
+        }
+        var byName: [String: WorkflowLocation] = [:]
+        for loc in out where byName[loc.name] == nil || loc.scope > byName[loc.name]!.scope {
+            byName[loc.name] = loc
+        }
+        return byName.values.sorted { $0.name < $1.name }
+    }
+
+    /// Projects a workflow may run in: project → its own project; space → that
+    /// space's projects; global → all projects.
+    func eligibleProjects(for location: WorkflowLocation) -> [Project] {
+        switch location.scope {
+        case .global: return workspace.spaces.flatMap(\.projects)
+        case .space:
+            let spaceID = location.url.pathComponents.dropLast(2).last.flatMap { UUID(uuidString: $0) }
+            return workspace.spaces.first { $0.id == spaceID }?.projects ?? workspace.spaces.flatMap(\.projects)
+        case .project:
+            return workspace.spaces.flatMap(\.projects).filter { location.url.path.hasPrefix($0.path) }
+        }
+    }
+
+    /// Run the *selected* workflow file in the chosen project (no re-resolution by name).
+    /// No navigation — the sheet is always presented from a workflows surface that
+    /// observes `workflows.runs` and shows the new run.
+    func startWorkflow(_ location: WorkflowLocation, in project: Project, inputs: [String: String]) {
+        guard let yaml = try? String(contentsOf: location.url, encoding: .utf8),
+              let document = try? WorkflowParser.parse(yaml: yaml) else { return }
+        workflows.startRun(document: document,
+                           projectRoot: URL(fileURLWithPath: project.path), inputs: inputs)
+    }
+
     // MARK: - Transcript + git refresh
 
     func startWatching(project: Project) {
