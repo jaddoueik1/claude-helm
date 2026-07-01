@@ -109,6 +109,9 @@ final class AppState {
         terminals.onOpenLink = { [weak self] projectID, url in
             Task { @MainActor in self?.openLink(url, projectID: projectID) }
         }
+        terminals.onDetectServer = { [weak self] projectID, url in
+            Task { @MainActor in self?.detectedServer[projectID] = url }
+        }
     }
 
     // MARK: - Bootstrap
