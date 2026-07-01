@@ -79,8 +79,12 @@ public final class WorkflowManager {
     private func sync(runID: UUID) {
         guard let engine = engines[runID] else { return }
         let run = engine.run
-        if let idx = runs.firstIndex(where: { $0.id == runID }) { runs[idx] = run }
-        else { runs.append(run) }
+        if let idx = runs.firstIndex(where: { $0.id == runID }) {
+            guard runs[idx] != run else { return }   // no-op event (e.g. a duplicate Stop hook)
+            runs[idx] = run
+        } else {
+            runs.append(run)
+        }
         try? stores[runID]?.save(run)
         onRunChanged?(run)
     }
