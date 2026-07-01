@@ -112,6 +112,8 @@ struct ProjectDetailView: View {
                 SuperpowersView(project: project)
             case .editor:
                 Color.clear
+            case .browser:
+                BrowserPane(project: project)
             }
             // The editor is created the first time its tab is opened, then kept mounted
             // (hidden when another tab is active) so switching away never reloads Monaco.
@@ -142,6 +144,10 @@ private struct SessionSplitView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let url = app.detectedServer[project.id] {
+                devServerBanner(url)
+                Divider().overlay(Theme.stroke)
+            }
             if !tabs.isEmpty {
                 terminalTabBar(tabs)
                 Divider()
@@ -227,6 +233,23 @@ private struct SessionSplitView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.bg)
+    }
+
+    // MARK: - Dev server banner
+
+    private func devServerBanner(_ url: URL) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "globe").foregroundStyle(Theme.accent)
+            Text("Dev server detected: \(url.absoluteString)")
+                .font(.caption).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Button("Open preview") { app.openLink(url, in: project) }
+                .buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(Theme.accent)
+            Button { app.detectedServer[project.id] = nil } label: { Image(systemName: "xmark") }
+                .buttonStyle(.plain).font(.system(size: 9)).foregroundStyle(Theme.textTertiary)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(Theme.surfaceHover)
     }
 
     // MARK: - Terminal sub-tab bar

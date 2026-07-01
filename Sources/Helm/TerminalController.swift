@@ -16,6 +16,10 @@ final class TerminalController {
 
     /// Invoked (on the main actor) when a tracked session's process exits.
     var onProcessTerminated: ((String, Int32) -> Void)?
+    /// Invoked (on the main actor) when a session's terminal link is clicked.
+    var onOpenLink: ((UUID /* projectID */, URL) -> Void)?
+    /// Invoked (on the main actor) when a session emits a new dev-server URL.
+    var onDetectServer: ((UUID /* projectID */, URL) -> Void)?
 
     /// The live session for an id (for the remote server to attach to).
     func sessionIO(for sessionID: String) -> SessionIO? { registry.get(sessionID) }
@@ -33,6 +37,12 @@ final class TerminalController {
             let io = SessionIO(launch: launch)
             io.onTerminated = { [weak self] code in
                 self?.onProcessTerminated?(launch.sessionID, code)
+            }
+            io.onOpenLink = { [weak self] url in
+                self?.onOpenLink?(launch.projectID, url)
+            }
+            io.onDetectServer = { [weak self] url in
+                self?.onDetectServer?(launch.projectID, url)
             }
             return io
         }

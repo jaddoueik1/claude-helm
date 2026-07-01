@@ -23,8 +23,16 @@ final class SessionIO: NSObject, LocalProcessDelegate, TerminalViewDelegate {
     /// is attached, so the Mac display is never left at a phone's dimensions.
     private var localCols: UInt16 = 80
     private var localRows: UInt16 = 24
+    /// Rolling buffer of the current (incomplete) output line, scanned for dev-server URLs.
+    private var lineBuffer = [UInt8]()
+    private let lineBufferCap = 8192
 
     var onTerminated: ((Int32) -> Void)?
+    /// Routes a clicked terminal link (set by TerminalController). When unset,
+    /// SessionIO falls back to opening the link in the system browser.
+    var onOpenLink: ((URL) -> Void)?
+    /// Invoked (on the main actor) when a new localhost dev-server URL is seen in output.
+    var onDetectServer: ((URL) -> Void)?
     private(set) var isRunning = true
 
     init(launch: SessionLaunch) {
@@ -96,10 +104,36 @@ final class SessionIO: NSObject, LocalProcessDelegate, TerminalViewDelegate {
         let subs = Array(subscribers.values)
         lock.unlock()
 
+        scanForServers(bytes)
+
         DispatchQueue.main.async { [weak self] in
             self?.terminalView.feed(byteArray: bytes[...])
         }
         for sub in subs { sub(bytes[...]) }
+    }
+
+    /// Accumulate output into lines; on each completed line, detect dev-server
+    /// URLs and report new ones on the main actor.
+    private func scanForServers(_ bytes: [UInt8]) {
+        var found: [URL] = []
+        lock.lock()
+        for b in bytes {
+            if b == 0x0A || b == 0x0D {        // LF or CR ends a line
+                if !lineBuffer.isEmpty {
+                    let line = String(decoding: lineBuffer, as: UTF8.self)
+                    lineBuffer.removeAll(keepingCapacity: true)
+                    found.append(contentsOf: LinkClassifier.detectServerURLs(in: line))
+                }
+            } else {
+                lineBuffer.append(b)
+                if lineBuffer.count > lineBufferCap { lineBuffer.removeAll(keepingCapacity: true) }
+            }
+        }
+        lock.unlock()
+        guard !found.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+            for url in found { self?.onDetectServer?(url) }
+        }
     }
 
     func getWindowSize() -> winsize {
@@ -131,7 +165,12 @@ final class SessionIO: NSObject, LocalProcessDelegate, TerminalViewDelegate {
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        if let url = URL(string: link) { NSWorkspace.shared.open(url) }
+        guard let url = URL(string: link) else { return }
+        if let onOpenLink {
+            onOpenLink(url)            // SwiftTerm delegate callbacks arrive on the main thread
+        } else {
+            NSWorkspace.shared.open(url)
+        }
     }
     func bell(source: TerminalView) {}
     func clipboardCopy(source: TerminalView, content: Data) {
