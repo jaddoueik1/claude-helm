@@ -19,6 +19,7 @@ public final class WorkflowManager {
     private let sessionIDFactory: () -> String
     private var engines: [UUID: WorkflowEngine] = [:]
     private var stores: [UUID: RunStore] = [:]
+    private var documents: [UUID: WorkflowDocument] = [:]
     private var sessionToRun: [String: UUID] = [:]
 
     public init(launcher: SessionLauncher,
@@ -36,6 +37,7 @@ public final class WorkflowManager {
         let engine = WorkflowEngine(document: document, runID: runID, projectRoot: projectRoot,
                                     inputs: inputs, sessionIDFactory: sessionIDFactory)
         engines[runID] = engine
+        documents[runID] = document
         stores[runID] = RunStore(runDir: URL(fileURLWithPath: engine.run.runDir))
         interpret(engine.start(), runID: runID)
         return runID
@@ -60,6 +62,26 @@ public final class WorkflowManager {
     }
 
     public func run(id: UUID) -> WorkflowRun? { runs.first { $0.id == id } }
+
+    /// The parsed definition backing a run — powers the inspector's bindings + provenance.
+    public func document(for runID: UUID) -> WorkflowDocument? { documents[runID] }
+
+    /// Runs whose run dir lives under `projectPath` (the per-project tab's list).
+    public func runs(inProject projectPath: String) -> [WorkflowRun] {
+        runs.filter { $0.runDir.hasPrefix(projectPath) }
+    }
+
+    /// Cancel a running/paused run: mark it `.cancelled`, stop advancing it (later
+    /// Stop events for its sessions become no-ops), and persist. The live session
+    /// keeps running; the user can close it from the Session tab.
+    public func cancelRun(runID: UUID) {
+        guard let idx = runs.firstIndex(where: { $0.id == runID }),
+              runs[idx].status == .running || runs[idx].status == .paused else { return }
+        runs[idx].status = .cancelled
+        engines[runID] = nil
+        try? stores[runID]?.save(runs[idx])
+        onRunChanged?(runs[idx])
+    }
 
     // MARK: - Effect interpretation
 

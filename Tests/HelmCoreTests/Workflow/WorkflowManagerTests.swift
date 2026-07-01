@@ -112,4 +112,39 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertEqual(try RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir))
             .load().status, .failed)
     }
+
+    func testDocumentIsRetainedPerRun() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "x"])
+        XCTAssertEqual(manager.document(for: runID)?.nodes.map(\.id), ["spec", "plan"])
+        XCTAssertNil(manager.document(for: UUID()))
+    }
+
+    func testCancelStopsAdvancementAndPersistsCancelled() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "x"])
+
+        manager.cancelRun(runID: runID)
+        XCTAssertEqual(manager.run(id: runID)?.status, .cancelled)
+        XCTAssertEqual(try RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir))
+            .load().status, .cancelled)
+
+        // A late Stop for the spec session must be a harmless no-op (no advance to plan).
+        manager.sessionStopped(sessionID: launcher.launches[0].sessionID)
+        XCTAssertEqual(manager.run(id: runID)?.status, .cancelled)
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
+    }
+
+    func testRunsInProjectFiltersByRoot() {
+        let other = root.appendingPathComponent("other")
+        try? FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let a = manager.startRun(document: doc(), projectRoot: root, inputs: [:])
+        let b = manager.startRun(document: doc(), projectRoot: other, inputs: [:])
+        XCTAssertEqual(manager.runs(inProject: root.path).map(\.id).contains(a), true)
+        XCTAssertEqual(manager.runs(inProject: other.path).map(\.id), [b])
+    }
 }
