@@ -198,6 +198,7 @@ public struct RunInput: Codable, Sendable, Equatable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(name, forKey: .name)
+        // Always emit prompt/required — cheap, and keeps authored files self-documenting.
         try c.encode(prompt, forKey: .prompt)
         try c.encode(required, forKey: .required)
     }
@@ -238,6 +239,7 @@ public struct WorkflowDocument: Codable, Sendable, Equatable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        // Always emit apiVersion/version for schema clarity, even at defaults.
         try c.encode(apiVersion, forKey: .apiVersion)
         try c.encode(name, forKey: .name)
         try c.encode(version, forKey: .version)

@@ -35,10 +35,30 @@ final class WorkflowSerializationTests: XCTestCase {
         XCTAssertFalse(yaml.contains("gate:"))     // .auto omitted
         XCTAssertFalse(yaml.contains("needs:"))    // empty omitted
         XCTAssertFalse(yaml.contains("type:"))     // .session omitted
+        XCTAssertFalse(yaml.contains("defaults:")) // empty ParamSet omitted
+        XCTAssertFalse(yaml.contains("params:"))   // empty params omitted
         let back = try WorkflowParser.parse(yaml: yaml)
         XCTAssertNil(back.nodes[0].params.model)
         XCTAssertEqual(back.nodes[0].gate, .auto)
         XCTAssertEqual(back.nodes[0].type, .session)
+    }
+
+    func testKitchenSinkParamSetRoundTrips() throws {
+        let full = ParamSet(
+            model: "opus", effort: .max, permissionMode: .bypassPermissions,
+            mcp: ["a", "b"], budget: Budget(maxAgents: 4, tokens: 1_000_000),
+            parallelism: 3, timeout: 900, onFailure: .retry(2),
+            env: ["KEY": "VAL"], worktree: .perAgent, contextBudget: 50_000,
+            notify: .phone, maxDepth: 2)
+        let doc = WorkflowDocument(name: "w", nodes: [
+            NodeDef(id: "a", recipe: Recipe(promptTemplate: "x"), params: full),
+            NodeDef(id: "b", needs: ["a"], recipe: Recipe(promptTemplate: "y"),
+                    params: ParamSet(onFailure: .skip)),
+            NodeDef(id: "c", needs: ["b"], recipe: Recipe(promptTemplate: "z"),
+                    params: ParamSet(onFailure: .halt)),
+        ])
+        let back = try WorkflowParser.parse(yaml: try WorkflowYAML.encode(doc))
+        XCTAssertEqual(back, doc)
     }
 
     func testPromptWithSpecialCharactersRoundTrips() throws {
