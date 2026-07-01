@@ -18,4 +18,27 @@ public enum SuperpowersService {
             }
         }
     }
+
+    /// List a project's specs and plans. Never throws; a missing folder yields `available: false`.
+    public static func list(projectPath: String) async -> SuperpowersListing {
+        let specs = await docs(projectPath: projectPath, dirRel: specsRel, kind: .spec)
+        let plans = await docs(projectPath: projectPath, dirRel: plansRel, kind: .plan)
+        return SuperpowersListing(available: !specs.isEmpty || !plans.isEmpty, specs: specs, plans: plans)
+    }
+
+    private static func docs(projectPath: String, dirRel: String, kind: SuperDoc.Kind) async -> [SuperDoc] {
+        let entries = await FileService.listDir(root: projectPath, rel: dirRel)
+        var out: [SuperDoc] = []
+        for e in entries where !e.isDir && e.name.lowercased().hasSuffix(".md") {
+            out.append(SuperDoc.make(kind: kind, fileName: e.name, dirRelPath: dirRel,
+                                     sizeBytes: fileSize(projectPath: projectPath, rel: "\(dirRel)/\(e.name)")))
+        }
+        return sorted(out)
+    }
+
+    private static func fileSize(projectPath: String, rel: String) -> Int {
+        guard let joined = FileService.resolveInRoot(root: projectPath, rel: rel),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: joined) else { return 0 }
+        return (attrs[.size] as? Int) ?? 0
+    }
 }
