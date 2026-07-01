@@ -108,6 +108,8 @@ struct ProjectDetailView: View {
                 HistoryView(project: project) { sessionID in
                     app.openSession(projectID: project.id, sessionID: sessionID)
                 }
+            case .superpowers:
+                SuperpowersView(project: project)
             case .editor:
                 Color.clear
             }
