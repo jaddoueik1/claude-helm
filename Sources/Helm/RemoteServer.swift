@@ -296,7 +296,10 @@ final class RemoteServer {
                let str = String(data: json, encoding: .utf8) {
                 self.broadcastEvent(str)
             }
-            DispatchQueue.main.async { self.app?.deliverAttention(title: title, body: body) }
+            DispatchQueue.main.async {
+                self.app?.deliverAttention(title: title, body: body)
+                self.app?.handleHookEvent(event: event, sessionID: d["session_id"] as? String ?? "")
+            }
             return RemoteServer.http(Data("{\"ok\":true}".utf8), "application/json")
         }
 

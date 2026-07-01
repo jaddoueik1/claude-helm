@@ -1,0 +1,91 @@
+import Foundation
+import Observation
+
+/// Drives one or more `WorkflowEngine`s against a real (or fake) `SessionLauncher`,
+/// persists each run to `run.json`, and exposes run state for the UI. Pure of
+/// AppKit — the app injects a concrete launcher and forwards Stop-hook + gate
+/// events. Node completion arrives via ``sessionStopped(sessionID:)`` (the Stop
+/// hook), never process exit.
+@MainActor
+@Observable
+public final class WorkflowManager {
+    /// Every run started this launch, newest last. Observable for the UI (Phase 1C).
+    public private(set) var runs: [WorkflowRun] = []
+
+    /// Fired after any run's state is persisted. Handy for notifications and tests.
+    public var onRunChanged: ((WorkflowRun) -> Void)?
+
+    private let launcher: SessionLauncher
+    private let sessionIDFactory: () -> String
+    private var engines: [UUID: WorkflowEngine] = [:]
+    private var stores: [UUID: RunStore] = [:]
+    private var sessionToRun: [String: UUID] = [:]
+
+    public init(launcher: SessionLauncher,
+                sessionIDFactory: @escaping () -> String = { UUID().uuidString.lowercased() }) {
+        self.launcher = launcher
+        self.sessionIDFactory = sessionIDFactory
+    }
+
+    // MARK: - Launch
+
+    /// Start a new run of `document` rooted at `projectRoot`. Returns the run id.
+    @discardableResult
+    public func startRun(document: WorkflowDocument, projectRoot: URL,
+                         inputs: [String: String], runID: UUID = UUID()) -> UUID {
+        let engine = WorkflowEngine(document: document, runID: runID, projectRoot: projectRoot,
+                                    inputs: inputs, sessionIDFactory: sessionIDFactory)
+        engines[runID] = engine
+        stores[runID] = RunStore(runDir: URL(fileURLWithPath: engine.run.runDir))
+        interpret(engine.start(), runID: runID)
+        return runID
+    }
+
+    // MARK: - Events from the host
+
+    /// The Stop hook fired for `sessionID`. Advances the owning run.
+    public func sessionStopped(sessionID: String) {
+        guard let runID = sessionToRun[sessionID], let engine = engines[runID] else { return }
+        interpret(engine.handle(.sessionStopped(sessionID: sessionID)), runID: runID)
+    }
+
+    public func approveGate(runID: UUID, nodeID: String) {
+        guard let engine = engines[runID] else { return }
+        interpret(engine.handle(.gateApproved(nodeID: nodeID)), runID: runID)
+    }
+
+    public func rejectGate(runID: UUID, nodeID: String) {
+        guard let engine = engines[runID] else { return }
+        interpret(engine.handle(.gateRejected(nodeID: nodeID)), runID: runID)
+    }
+
+    public func run(id: UUID) -> WorkflowRun? { runs.first { $0.id == id } }
+
+    // MARK: - Effect interpretation
+
+    private func interpret(_ effects: [EngineEffect], runID: UUID) {
+        for effect in effects {
+            switch effect {
+            case .launch(let nodeLaunch):
+                sessionToRun[nodeLaunch.sessionID] = runID
+                launcher.launch(nodeLaunch)
+            case .awaitGate, .nodeFailed, .finished:
+                break   // reflected in engine.run, mirrored by sync() below
+            }
+        }
+        sync(runID: runID)
+    }
+
+    private func sync(runID: UUID) {
+        guard let engine = engines[runID] else { return }
+        let run = engine.run
+        if let idx = runs.firstIndex(where: { $0.id == runID }) {
+            guard runs[idx] != run else { return }   // no-op event (e.g. a duplicate Stop hook)
+            runs[idx] = run
+        } else {
+            runs.append(run)
+        }
+        try? stores[runID]?.save(run)
+        onRunChanged?(run)
+    }
+}

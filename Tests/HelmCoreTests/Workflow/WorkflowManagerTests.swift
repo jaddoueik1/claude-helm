@@ -1,0 +1,115 @@
+import XCTest
+@testable import HelmCore
+
+@MainActor
+final class WorkflowManagerTests: XCTestCase {
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("helm-wfmgr-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+
+    private func doc(specGate: GateKind = .auto) -> WorkflowDocument {
+        WorkflowDocument(
+            name: "new-feature",
+            defaults: ParamSet(model: "sonnet"),
+            params: [RunInput(name: "feature", prompt: "?", required: true)],
+            nodes: [
+                NodeDef(id: "spec", recipe: Recipe(skill: "brainstorming",
+                        promptTemplate: "Spec for: {{feature}}"),
+                        outputs: ["spec": "spec.md"], gate: specGate),
+                NodeDef(id: "plan", needs: ["spec"],
+                        recipe: Recipe(promptTemplate: "Plan from {{spec}}"),
+                        inputs: ["spec": ArtifactBinding(from: "spec.spec")],
+                        outputs: ["plan": "plan.md"]),
+            ])
+    }
+
+    func testStartRunLaunchesFirstNodeAndPersists() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "voice"])
+
+        // First node launched, its prompt substituted; run recorded + running.
+        XCTAssertEqual(launcher.launches.map(\.nodeID), ["spec"])
+        XCTAssertTrue(launcher.launches[0].prompt.contains("voice"))
+        XCTAssertEqual(manager.run(id: runID)?.status, .running)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .running)
+
+        // run.json exists on disk under the run dir and round-trips.
+        let store = RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir))
+        XCTAssertEqual(try store.load().id, runID)
+    }
+
+    /// Simulate the Stop hook for every launched-but-not-yet-stopped session
+    /// until no new sessions appear — mirroring how real Stop hooks arrive.
+    private func drainStops(_ manager: WorkflowManager, _ launcher: FakeSessionLauncher) {
+        var stopped = Set<String>()
+        while true {
+            guard let next = launcher.launches.map(\.sessionID).first(where: { !stopped.contains($0) })
+            else { break }
+            stopped.insert(next)
+            manager.sessionStopped(sessionID: next)
+        }
+    }
+
+    func testFullRunSucceedsPersistsAndSubstitutesArtifactPath() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "voice"])
+
+        drainStops(manager, launcher)
+
+        XCTAssertEqual(manager.run(id: runID)?.status, .succeeded)
+        XCTAssertEqual(Set(launcher.launches.map(\.nodeID)), ["spec", "plan"])
+        // plan's prompt got spec's resolved absolute artifact path.
+        let planLaunch = launcher.launches.first { $0.nodeID == "plan" }!
+        XCTAssertTrue(planLaunch.prompt.contains(root.appendingPathComponent("spec.md").path))
+        // Persisted state is terminal + records the artifact.
+        let loaded = try RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir)).load()
+        XCTAssertEqual(loaded.status, .succeeded)
+        XCTAssertEqual(loaded.nodeRun(id: "spec")?.artifacts["spec"],
+                       root.appendingPathComponent("spec.md").path)
+    }
+
+    func testManualGatePausesUntilApproved() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc(specGate: .manual),
+                                     projectRoot: root, inputs: ["feature": "x"])
+
+        // Spec runs, stops → awaiting gate; plan must NOT launch; run paused.
+        manager.sessionStopped(sessionID: launcher.launches[0].sessionID)
+        XCTAssertEqual(manager.run(id: runID)?.status, .paused)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .awaitingGate)
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
+        XCTAssertEqual(try RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir))
+            .load().status, .paused)
+
+        // Approve → plan launches; drain → succeeded.
+        manager.approveGate(runID: runID, nodeID: "spec")
+        drainStops(manager, launcher)
+        XCTAssertEqual(manager.run(id: runID)?.status, .succeeded)
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "plan" })
+    }
+
+    func testMissingOutputFailsRunAndBlocksDependents() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = [:]   // spec writes nothing → output contract fails
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "x"])
+
+        manager.sessionStopped(sessionID: launcher.launches[0].sessionID)
+
+        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .failed)
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
+        XCTAssertEqual(try RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir))
+            .load().status, .failed)
+    }
+}

@@ -47,6 +47,9 @@ final class AppState {
     let sessions: SessionManager
     /// Owns live terminal views/processes across navigation (keyed by session id).
     let terminals = TerminalController()
+    /// Drives declarative multi-step workflow runs; nodes launch as real,
+    /// watchable Helm sessions and advance on the Stop hook.
+    let workflows: WorkflowManager
 
     var selection: Selection? = .dashboard
     var detailTab: DetailTab = .session
@@ -105,6 +108,12 @@ final class AppState {
         let store = WorkspaceStore()
         self.workspace = store
         self.sessions = SessionManager(environment: ShellEnvironment(claudePath: nil, environment: [:], loginShell: "/bin/zsh"))
+        let launcher = TerminalSessionLauncher(
+            sessions: sessions, terminals: terminals,
+            projectForPath: { [store] path in
+                store.spaces.flatMap(\.projects).first { $0.path == path }
+            })
+        self.workflows = WorkflowManager(launcher: launcher)
         terminals.onProcessTerminated = { [weak self] sessionID, code in
             Task { @MainActor in self?.handleProcessTermination(sessionID: sessionID, exitCode: code) }
         }
@@ -126,6 +135,9 @@ final class AppState {
         if remoteServer == nil { remoteServer = RemoteServer(app: self) }
         HookBridge.install(token: remoteServer!.token, port: remoteServer!.port)
         sessions.settingsPath = HookBridge.settingsURL.path
+        // Install built-in workflows once the support dir is being set up at launch.
+        WorkflowInstaller(globalDir: WorkflowScopes.supportDir()
+            .appendingPathComponent("workflows", isDirectory: true)).installIfNeeded()
         let env = await Task.detached(priority: .userInitiated) {
             ShellEnvironment.resolve()
         }.value
@@ -571,6 +583,29 @@ final class AppState {
             return workspace.project(withID: projectID)
         }
         return nil
+    }
+
+    // MARK: - Workflows
+
+    /// Called by `RemoteServer` when a Claude hook fires. A `Stop` event means the
+    /// node's session finished its turn → advance the owning workflow run.
+    func handleHookEvent(event: String, sessionID: String) {
+        guard event == "Stop", !sessionID.isEmpty else { return }
+        workflows.sessionStopped(sessionID: sessionID)
+    }
+
+    /// Resolve a workflow by name across scopes, parse it, and start a run in `project`.
+    func startWorkflow(named name: String, project: Project, inputs: [String: String]) {
+        let spaceID = workspace.spaces.first { $0.projects.contains { $0.id == project.id } }?.id
+        let scopes = WorkflowScopes(supportDir: WorkflowScopes.supportDir(),
+                                    spaceID: spaceID, projectPath: project.path)
+        let resolver = WorkflowResolver(globalDir: scopes.globalDir,
+                                        spaceDir: scopes.spaceDir, projectDir: scopes.projectDir)
+        guard let location = resolver.locate(name: name),
+              let yaml = try? String(contentsOf: location.url, encoding: .utf8),
+              let document = try? WorkflowParser.parse(yaml: yaml) else { return }
+        workflows.startRun(document: document,
+                           projectRoot: URL(fileURLWithPath: project.path), inputs: inputs)
     }
 
     // MARK: - Transcript + git refresh
