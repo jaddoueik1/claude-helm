@@ -26,11 +26,11 @@ struct WorkflowsMissionControlView: View {
 
     @ViewBuilder private var runList: some View {
         if runs.isEmpty {
-            ContentUnavailableView {
-                Label("No workflow runs", systemImage: "point.3.connected.trianglepath.dotted")
-            } description: { Text("Start one with New run.") } actions: {
-                Button("New run") { showLaunch = true }.buttonStyle(.helmPrimary)
-            }
+            WorkflowEmptyState(
+                "No workflow runs yet",
+                message: "Chain Claude sessions into a repeatable pipeline.",
+                actionTitle: "New run", action: { showLaunch = true }
+            )
             .background(Theme.sidebar)
         } else {
             List(selection: $selectedRun) {
@@ -44,7 +44,10 @@ struct WorkflowsMissionControlView: View {
         if let id = selectedRun ?? runs.first?.id {
             WorkflowRunView(runID: id)
         } else {
-            ContentUnavailableView("Select a run", systemImage: "point.3.connected.trianglepath.dotted")
+            WorkflowEmptyState(
+                "Select a run",
+                message: "Pick a run on the left to see its graph and nodes."
+            )
         }
     }
 }

@@ -32,7 +32,11 @@ struct WorkflowRunView: View {
             }
             .onAppear { if selected == nil { selected = document?.nodes.first?.id } }
         } else {
-            ContentUnavailableView("Run not found", systemImage: "questionmark.folder")
+            WorkflowEmptyState(
+                "Run not found",
+                message: "It may have been cancelled or deleted.",
+                glyph: .symbol(name: "questionmark.folder", tint: Theme.textTertiary)
+            )
         }
     }
 
