@@ -105,6 +105,16 @@ final class EditorSchemeHandler: NSObject, WKURLSchemeHandler {
         case "/api/file/delete":
             var r = await FileService.delete(root: root, rel: b("path")); r.stderr = RemoteServer.sanitize(r.stderr, root: root)
             json = FileJSON.encode(r)
+        case "/api/file/list-all":
+            json = FileJSON.encode(await FileService.listAll(root: root))
+        case "/api/file/read-bytes":
+            var r = await FileService.readBytes(root: root, rel: q("path")); r.stderr = RemoteServer.sanitize(r.stderr, root: root)
+            json = FileJSON.encode(r)
+        case "/api/file/search":
+            json = FileJSON.encode(await FileService.search(root: root, query: b("query"), regex: (obj["regex"] as? Bool) ?? false, caseInsensitive: (obj["caseInsensitive"] as? Bool) ?? false))
+        case "/api/file/format":
+            var r = await FileService.format(root: root, rel: b("path"), content: b("content")); r.stderr = RemoteServer.sanitize(r.stderr, root: root)
+            json = FileJSON.encode(r)
         default:
             return (Data("not found".utf8), "text/plain")
         }
