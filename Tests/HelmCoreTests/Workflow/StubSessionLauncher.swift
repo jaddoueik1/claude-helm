@@ -26,7 +26,7 @@ final class StubSessionLauncher: SessionLauncher {
             project: project,
             prompt: nodeLaunch.prompt,
             model: nodeLaunch.params.model,
-            permissionMode: Self.sessionPermissionMode(for: nodeLaunch.params.permissionMode),
+            permissionMode: nodeLaunch.params.permissionMode?.sessionMode ?? .default,
             sessionID: nodeLaunch.sessionID
         ) else { return }
 
@@ -40,18 +40,6 @@ final class StubSessionLauncher: SessionLauncher {
                                   currentDirectory: launch.workingDirectory,
                                   environment: launch.environment)
             DispatchQueue.main.async { self?.manager?.sessionStopped(sessionID: sid) }
-        }
-    }
-
-    /// `NodeDef.params.permissionMode` is the workflow-document's `WorkflowPermissionMode`
-    /// (no `.auto` case); `SessionManager.makeNewSessionLaunch` takes the live-session
-    /// `PermissionMode`. Map the overlapping cases; default when absent.
-    private static func sessionPermissionMode(for mode: WorkflowPermissionMode?) -> PermissionMode {
-        switch mode {
-        case .none, .default: return .default
-        case .acceptEdits: return .acceptEdits
-        case .plan: return .plan
-        case .bypassPermissions: return .bypassPermissions
         }
     }
 }

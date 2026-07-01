@@ -36,3 +36,18 @@ public enum EngineEvent: Sendable, Equatable {
 public protocol SessionLauncher: AnyObject {
     func launch(_ launch: NodeLaunch)
 }
+
+extension WorkflowPermissionMode {
+    /// The equivalent live-session ``PermissionMode``. The workflow enum's cases
+    /// are a subset of the session enum's, so this is a total, lossless mapping.
+    /// Both a real launcher and the test launcher map through here so the two
+    /// permission enums never drift apart in more than one place.
+    public var sessionMode: PermissionMode {
+        switch self {
+        case .default: return .default
+        case .acceptEdits: return .acceptEdits
+        case .plan: return .plan
+        case .bypassPermissions: return .bypassPermissions
+        }
+    }
+}
