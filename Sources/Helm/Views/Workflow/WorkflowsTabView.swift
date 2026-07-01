@@ -7,6 +7,7 @@ struct WorkflowsTabView: View {
     let project: Project
     @State private var selectedRun: UUID?
     @State private var showLaunch = false
+    @State private var showLibrary = false
 
     private var runs: [WorkflowRun] {
         app.workflows.runs(inProject: project.path).sorted { $0.startedAt > $1.startedAt }
@@ -19,21 +20,33 @@ struct WorkflowsTabView: View {
         }
         .background(Theme.bg)
         .toolbar {
-            ToolbarItem { Button { showLaunch = true } label: { Label("New run", systemImage: "plus") } }
+            ToolbarItem {
+                Menu {
+                    Button { showLaunch = true } label: { Label("New run", systemImage: "play") }
+                    Button { showLibrary = true } label: { Label("Manage workflows…", systemImage: "square.and.pencil") }
+                } label: { Label("Workflows", systemImage: "plus") }
+            }
         }
         .sheet(isPresented: $showLaunch) {
             WorkflowLaunchSheet(locations: app.availableWorkflows(forProject: project), defaultProject: project)
+        }
+        .sheet(isPresented: $showLibrary) {
+            WorkflowLibrarySheet(locations: app.availableWorkflows(forProject: project), project: project)
         }
         .onAppear { if selectedRun == nil { selectedRun = runs.first?.id } }
     }
 
     @ViewBuilder private var runList: some View {
         if runs.isEmpty {
-            WorkflowEmptyState(
-                "No runs in this project",
-                message: "Run a workflow here to orchestrate multi-session work.",
-                actionTitle: "New run", action: { showLaunch = true }
-            )
+            VStack(spacing: 8) {
+                WorkflowEmptyState(
+                    "No runs in this project",
+                    message: "Run a workflow here to orchestrate multi-session work.",
+                    actionTitle: "New run", action: { showLaunch = true }
+                )
+                Button("or create a workflow") { showLibrary = true }
+                    .buttonStyle(.helmSoft)
+            }
             .background(Theme.sidebar)
         } else {
             List(selection: $selectedRun) {
