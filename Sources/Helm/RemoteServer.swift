@@ -427,6 +427,18 @@ final class RemoteServer {
         }
     }
 
+    private func fileBodyRoute(_ make: @escaping @Sendable (String, [String: Any]) async -> Data) -> (HttpRequest) -> HttpResponse {
+        return { [weak self] request in
+            guard let self else { return RemoteServer.http(Data("forbidden".utf8), "text/plain", status: 403, reason: "Forbidden") }
+            guard self.authorized(request) else { return self.gitForbidden() }
+            let body = ((try? JSONSerialization.jsonObject(with: Data(request.body))) as? [String: Any]) ?? [:]
+            guard let path = self.gitPath(body["projectId"] as? String) else {
+                return RemoteServer.http(Data("{\"ok\":false,\"stderr\":\"unknown project\"}".utf8), "application/json", status: 404, reason: "Not Found")
+            }
+            return RemoteServer.http(RemoteServer.blocking { await make(path, body) }, "application/json")
+        }
+    }
+
     private func fileRoutes() {
         server["/editor"] = { _ in RemoteServer.http(Data(EditorWebApp.html.utf8), "text/html; charset=utf-8") }
         server["/api/file/tree"] = fileReadRoute { FileJSON.encode(await FileService.listDir(root: $0, rel: $1)) }
@@ -439,6 +451,20 @@ final class RemoteServer {
         server["/api/file/create"] = fileOpRoute { await FileService.create(root: $0, rel: $1["path"] as? String ?? "", kind: $1["kind"] as? String ?? "file") }
         server["/api/file/rename"] = fileOpRoute { await FileService.rename(root: $0, from: $1["from"] as? String ?? "", to: $1["to"] as? String ?? "") }
         server["/api/file/delete"] = fileOpRoute { await FileService.delete(root: $0, rel: $1["path"] as? String ?? "") }
+        server["/api/file/list-all"] = fileReadRoute { p, _ in FileJSON.encode(await FileService.listAll(root: p)) }
+        server["/api/file/read-bytes"] = fileReadRoute { p, rel in
+            var r = await FileService.readBytes(root: p, rel: rel)
+            r.stderr = RemoteServer.sanitize(r.stderr, root: p)
+            return FileJSON.encode(r)
+        }
+        server["/api/file/search"] = fileBodyRoute { p, b in
+            FileJSON.encode(await FileService.search(root: p, query: b["query"] as? String ?? "", regex: b["regex"] as? Bool ?? false, caseInsensitive: b["caseInsensitive"] as? Bool ?? false))
+        }
+        server["/api/file/format"] = fileBodyRoute { p, b in
+            var r = await FileService.format(root: p, rel: b["path"] as? String ?? "", content: b["content"] as? String ?? "")
+            r.stderr = RemoteServer.sanitize(r.stderr, root: p)
+            return FileJSON.encode(r)
+        }
     }
 
     private func gitRoutes() {
