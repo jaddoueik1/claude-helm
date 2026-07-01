@@ -34,6 +34,7 @@ struct SuperpowersView: View {
             group("Plans", listing.plans)
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)   // let Theme.sidebar show instead of the system material
         .background(Theme.sidebar)
     }
 

@@ -39,7 +39,7 @@ struct WorkflowsTabView: View {
             List(selection: $selectedRun) {
                 ForEach(runs) { run in RunRow(run: run).tag(run.id) }
             }
-            .listStyle(.sidebar).background(Theme.sidebar)
+            .listStyle(.sidebar).scrollContentBackground(.hidden).background(Theme.sidebar)
         }
     }
 
