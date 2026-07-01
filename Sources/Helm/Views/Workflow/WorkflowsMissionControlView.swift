@@ -35,15 +35,12 @@ struct WorkflowsMissionControlView: View {
 
     @ViewBuilder private var runList: some View {
         if runs.isEmpty {
-            VStack(spacing: 8) {
-                WorkflowEmptyState(
-                    "No workflow runs yet",
-                    message: "Chain Claude sessions into a repeatable pipeline.",
-                    actionTitle: "New run", action: { showLaunch = true }
-                )
-                Button("or create a workflow") { showLibrary = true }
-                    .buttonStyle(.helmSoft)
-            }
+            WorkflowEmptyState(
+                "No workflow runs yet",
+                message: "Chain Claude sessions into a repeatable pipeline.",
+                actionTitle: "New run", action: { showLaunch = true },
+                secondaryTitle: "or create a workflow", secondaryAction: { showLibrary = true }
+            )
             .background(Theme.sidebar)
         } else {
             List(selection: $selectedRun) {

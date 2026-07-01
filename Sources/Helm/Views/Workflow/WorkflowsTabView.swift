@@ -38,15 +38,12 @@ struct WorkflowsTabView: View {
 
     @ViewBuilder private var runList: some View {
         if runs.isEmpty {
-            VStack(spacing: 8) {
-                WorkflowEmptyState(
-                    "No runs in this project",
-                    message: "Run a workflow here to orchestrate multi-session work.",
-                    actionTitle: "New run", action: { showLaunch = true }
-                )
-                Button("or create a workflow") { showLibrary = true }
-                    .buttonStyle(.helmSoft)
-            }
+            WorkflowEmptyState(
+                "No runs in this project",
+                message: "Run a workflow here to orchestrate multi-session work.",
+                actionTitle: "New run", action: { showLaunch = true },
+                secondaryTitle: "or create a workflow", secondaryAction: { showLibrary = true }
+            )
             .background(Theme.sidebar)
         } else {
             List(selection: $selectedRun) {

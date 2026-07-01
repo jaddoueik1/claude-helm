@@ -7,12 +7,23 @@ struct WorkflowLibrarySheet: View {
     @Environment(AppState.self) private var app
     @Environment(\.dismiss) private var dismiss
 
-    let locations: [WorkflowLocation]
     /// Project context (drives the builder's default scope). nil = mission control.
     let project: Project?
-
+    @State private var rows: [WorkflowLocation]
     @State private var builder: BuilderRequest?
     @State private var pendingDelete: WorkflowLocation?
+
+    init(locations: [WorkflowLocation], project: Project?) {
+        self.project = project
+        _rows = State(initialValue: locations)
+    }
+
+    /// Re-query the resolver after a create/edit/duplicate/delete (definitions live on
+    /// disk, not in an @Observable property, so nothing else triggers a refresh).
+    private func reload() {
+        rows = project.map { app.availableWorkflows(forProject: $0) }
+            ?? app.availableWorkflowsForMissionControl()
+    }
 
     /// Identifies which builder configuration to present.
     struct BuilderRequest: Identifiable {
@@ -32,14 +43,14 @@ struct WorkflowLibrarySheet: View {
             .padding(14).background(Theme.surface)
             Divider().overlay(Theme.stroke)
 
-            if locations.isEmpty {
+            if rows.isEmpty {
                 WorkflowEmptyState("No workflows yet",
                                    message: "Create one to orchestrate multi-session work.",
                                    actionTitle: "New workflow", action: { newWorkflow() })
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(locations, id: \.url) { row($0) }
+                        ForEach(rows, id: \.url) { row($0) }
                     }.padding(14)
                 }
             }
@@ -49,7 +60,7 @@ struct WorkflowLibrarySheet: View {
         }
         .frame(width: 560, height: 520)
         .background(Theme.bg)
-        .sheet(item: $builder) { req in
+        .sheet(item: $builder, onDismiss: reload) { req in
             WorkflowBuilderSheet(editing: req.editing, defaultProject: project, initialDraft: req.draft)
         }
         .alert("Delete workflow?",
@@ -102,6 +113,7 @@ struct WorkflowLibrarySheet: View {
 
     private func performDelete(_ loc: WorkflowLocation) {
         try? app.deleteWorkflow(loc)
+        reload()
         pendingDelete = nil
     }
 

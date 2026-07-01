@@ -18,17 +18,23 @@ struct WorkflowEmptyState: View {
     var glyph: WorkflowEmptyGlyph
     var actionTitle: String?
     var action: (() -> Void)?
+    var secondaryTitle: String?
+    var secondaryAction: (() -> Void)?
 
     init(_ title: String,
          message: String? = nil,
          glyph: WorkflowEmptyGlyph = .graph,
          actionTitle: String? = nil,
-         action: (() -> Void)? = nil) {
+         action: (() -> Void)? = nil,
+         secondaryTitle: String? = nil,
+         secondaryAction: (() -> Void)? = nil) {
         self.title = title
         self.message = message
         self.glyph = glyph
         self.actionTitle = actionTitle
         self.action = action
+        self.secondaryTitle = secondaryTitle
+        self.secondaryAction = secondaryAction
     }
 
     var body: some View {
@@ -50,6 +56,10 @@ struct WorkflowEmptyState: View {
                 Button(actionTitle, action: action)
                     .buttonStyle(.helmPrimary)
                     .padding(.top, 2)
+            }
+            if let secondaryTitle, let secondaryAction {
+                Button(secondaryTitle, action: secondaryAction)
+                    .buttonStyle(.helmSoft)
             }
         }
         .padding(32)
