@@ -635,11 +635,10 @@ final class AppState {
             // WorkflowLocation memberwise init is internal to HelmCore.
             out += WorkflowResolver(globalDir: nil, spaceDir: dir, projectDir: nil).list()
         }
-        var byName: [String: WorkflowLocation] = [:]
-        for loc in out where byName[loc.name] == nil || loc.scope > byName[loc.name]!.scope {
-            byName[loc.name] = loc
-        }
-        return byName.values.sorted { $0.name < $1.name }
+        // No cross-scope/space dedup: a global `x` and a space's `x` (or two
+        // different spaces' `x`) are distinct launchables with different target-project
+        // sets. The scope pill disambiguates; deduping by name would silently hide some.
+        return out.sorted { $0.name < $1.name }
     }
 
     /// Projects a workflow may run in: project → its own project; space → that
@@ -651,7 +650,10 @@ final class AppState {
             let spaceID = location.url.pathComponents.dropLast(2).last.flatMap { UUID(uuidString: $0) }
             return workspace.spaces.first { $0.id == spaceID }?.projects ?? workspace.spaces.flatMap(\.projects)
         case .project:
-            return workspace.spaces.flatMap(\.projects).filter { location.url.path.hasPrefix($0.path) }
+            // Anchor on the workflows segment so a sibling project whose path is a
+            // string prefix (proj vs proj-v2) isn't matched.
+            return workspace.spaces.flatMap(\.projects)
+                .filter { location.url.path.hasPrefix($0.path + "/.helm/workflows/") }
         }
     }
 

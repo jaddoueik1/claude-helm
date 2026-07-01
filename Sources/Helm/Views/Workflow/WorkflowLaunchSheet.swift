@@ -78,6 +78,7 @@ struct WorkflowLaunchSheet: View {
 
     private func select(_ loc: WorkflowLocation) {
         selectedLocation = loc
+        values = [:]   // don't let a prior workflow's param values satisfy this one's required check
         targetProject = defaultProject.flatMap { d in app.eligibleProjects(for: loc).first { $0.id == d.id } }
             ?? app.eligibleProjects(for: loc).first
         if let yaml = try? String(contentsOf: loc.url, encoding: .utf8),

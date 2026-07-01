@@ -13,16 +13,6 @@ enum WorkflowStatus {
         }
     }
 
-    static func glyph(_ s: NodeRunStatus) -> String {
-        switch s {
-        case .succeeded: return "checkmark"
-        case .running: return "circle.fill"
-        case .awaitingGate: return "hand.raised.fill"
-        case .failed: return "xmark"
-        case .pending, .blocked, .skipped: return "circle"
-        }
-    }
-
     static func label(_ s: NodeRunStatus) -> String {
         switch s {
         case .succeeded: return "done"

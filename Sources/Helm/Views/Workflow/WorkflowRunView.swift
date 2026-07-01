@@ -37,7 +37,8 @@ struct WorkflowRunView: View {
     }
 
     private func projectID(_ run: WorkflowRun) -> UUID {
-        app.workspace.spaces.flatMap(\.projects).first { run.runDir.hasPrefix($0.path) }?.id
+        app.workspace.spaces.flatMap(\.projects)
+            .first { run.runDir.hasPrefix($0.path + "/.helm/runs/") }?.id
             ?? AppState.assistantID
     }
 
