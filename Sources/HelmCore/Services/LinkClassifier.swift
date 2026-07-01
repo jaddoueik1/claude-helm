@@ -30,4 +30,35 @@ public enum LinkClassifier {
         let isLocal = host.hasPrefix("localhost") || host.hasPrefix("127.0.0.1") || host.hasPrefix("0.0.0.0")
         return URL(string: "\(isLocal ? "http" : "https")://\(trimmed)")
     }
+
+    /// Extract localhost dev-server URLs (a port is required) from one line of
+    /// terminal output, after stripping ANSI escape codes.
+    public static func detectServerURLs(in line: String) -> [URL] {
+        let clean = stripANSI(line)
+        let pattern = #"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+(?:/[^\s'"<>)\]]*)?"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = clean as NSString
+        let matches = re.matches(in: clean, range: NSRange(location: 0, length: ns.length))
+        var seen = Set<String>()
+        var urls: [URL] = []
+        for m in matches {
+            let raw = ns.substring(with: m.range)
+            let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,);"))
+            if seen.insert(trimmed).inserted, let url = URL(string: trimmed) {
+                urls.append(url)
+            }
+        }
+        return urls
+    }
+
+    /// Remove CSI escape sequences (e.g. color codes) so URLs embedded in colored
+    /// terminal output are matchable.
+    static func stripANSI(_ s: String) -> String {
+        let pattern = "\u{1B}\\[[0-9;?]*[ -/]*[@-~]"
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return s }
+        let ns = s as NSString
+        return re.stringByReplacingMatches(in: s,
+                                           range: NSRange(location: 0, length: ns.length),
+                                           withTemplate: "")
+    }
 }

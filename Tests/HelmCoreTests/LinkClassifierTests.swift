@@ -35,4 +35,32 @@ final class LinkClassifierTests: XCTestCase {
         XCTAssertNil(LinkClassifier.normalizeAddressBarInput("hello world"))
         XCTAssertNil(LinkClassifier.normalizeAddressBarInput("justtext"))
     }
+
+    func testDetectVitenWithANSIColorCodes() {
+        let line = "\u{1B}[32m  ➜  \u{1B}[1mLocal\u{1B}[0m:   \u{1B}[36mhttp://localhost:5173/\u{1B}[0m"
+        XCTAssertEqual(LinkClassifier.detectServerURLs(in: line).map(\.absoluteString),
+                       ["http://localhost:5173/"])
+    }
+
+    func testDetectVariousHosts() {
+        XCTAssertEqual(LinkClassifier.detectServerURLs(in: "  - Local:  http://localhost:3000").map(\.absoluteString),
+                       ["http://localhost:3000"])
+        XCTAssertEqual(LinkClassifier.detectServerURLs(in: "Network: http://127.0.0.1:8080/app").map(\.absoluteString),
+                       ["http://127.0.0.1:8080/app"])
+        XCTAssertEqual(LinkClassifier.detectServerURLs(in: "listening http://0.0.0.0:3000").map(\.absoluteString),
+                       ["http://0.0.0.0:3000"])
+        XCTAssertEqual(LinkClassifier.detectServerURLs(in: "serving http://[::1]:4000").map(\.absoluteString),
+                       ["http://[::1]:4000"])
+    }
+
+    func testDetectTrimsTrailingPunctuation() {
+        XCTAssertEqual(LinkClassifier.detectServerURLs(in: "Open http://localhost:9000.").map(\.absoluteString),
+                       ["http://localhost:9000"])
+    }
+
+    func testDetectIgnoresNonLocalAndPortless() {
+        XCTAssertTrue(LinkClassifier.detectServerURLs(in: "Listening on localhost").isEmpty)
+        XCTAssertTrue(LinkClassifier.detectServerURLs(in: "See https://github.com/vitejs/vite").isEmpty)
+        XCTAssertTrue(LinkClassifier.detectServerURLs(in: "restarting localhost dev").isEmpty)
+    }
 }
