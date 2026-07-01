@@ -21,13 +21,18 @@ public enum LinkClassifier {
             return URL(string: trimmed)
         }
 
-        // Schemeless: must look like host:port or a dotted domain.
+        // The host component (up to the first "/"), then the bare host without its
+        // port, lowercased — so local-host matching is boundary-safe and case-insensitive.
+        let host = trimmed.split(separator: "/", maxSplits: 1).first.map(String.init) ?? trimmed
+        let hostOnly = host.split(separator: ":", maxSplits: 1).first.map(String.init)?.lowercased() ?? ""
+        let isLocal = hostOnly == "localhost" || hostOnly == "127.0.0.1" || hostOnly == "0.0.0.0"
+
+        // Schemeless input must look like a host: a bare local host, a host:port,
+        // or a dotted domain. Otherwise it isn't a URL.
         let looksLikeHostPort = trimmed.range(of: #"^[^/\s:]+:\d+"#, options: .regularExpression) != nil
         let looksLikeDomain = trimmed.contains(".")
-        guard looksLikeHostPort || looksLikeDomain else { return nil }
+        guard isLocal || looksLikeHostPort || looksLikeDomain else { return nil }
 
-        let host = trimmed.split(separator: "/", maxSplits: 1).first.map(String.init) ?? trimmed
-        let isLocal = host.hasPrefix("localhost") || host.hasPrefix("127.0.0.1") || host.hasPrefix("0.0.0.0")
         return URL(string: "\(isLocal ? "http" : "https")://\(trimmed)")
     }
 
@@ -54,7 +59,8 @@ public enum LinkClassifier {
     /// Remove CSI escape sequences (e.g. color codes) so URLs embedded in colored
     /// terminal output are matchable.
     static func stripANSI(_ s: String) -> String {
-        let pattern = "\u{1B}\\[[0-9;?]*[ -/]*[@-~]"
+        // CSI: ESC [ , parameter bytes 0x30–0x3F, intermediate bytes 0x20–0x2F, final byte 0x40–0x7E.
+        let pattern = "\u{1B}\\[[0-?]*[ -/]*[@-~]"
         guard let re = try? NSRegularExpression(pattern: pattern) else { return s }
         let ns = s as NSString
         return re.stringByReplacingMatches(in: s,
