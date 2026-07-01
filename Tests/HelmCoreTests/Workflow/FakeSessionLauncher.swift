@@ -25,3 +25,9 @@ final class FakeSessionLauncher {
         launches.first { $0.nodeID == nodeID }?.sessionID
     }
 }
+
+extension FakeSessionLauncher: SessionLauncher {
+    /// The manager launches through the protocol; forward to `record` so the
+    /// fake still writes its configured artifacts.
+    func launch(_ launch: NodeLaunch) { record(launch) }
+}
