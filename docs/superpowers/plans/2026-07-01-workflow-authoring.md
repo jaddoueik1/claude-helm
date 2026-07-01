@@ -1475,104 +1475,92 @@ git commit -m "feat(workflow-ui): manage-workflows library sheet + toolbar/empty
 
 ---
 
-## Task 8: Expected-output-gated step completion (execution bug fix)
+## Task 8: Completion-sentinel — a per-node UUID marks step end
 
-> **Added after the initial plan.** This is an **execution-engine** fix (not authoring UI). It pairs with the authoring work: authoring lets a user *declare* a node's expected `outputs`; this makes that declared output actually *mark the end of the step* at runtime.
+> **Supersedes the original expected-output version of this task.** Execution-engine change (not authoring UI). Authored `outputs` remain, but a **model-emitted sentinel UUID** — not a file — marks when a step is done.
 
-**Bug:** `WorkflowEngine.complete(nodeID:)` resolves a node's declared `outputs` the instant the Stop hook fires and, if any are missing, calls `fail(...)` → the node and the whole run go `.failed`. But Claude's **Stop hook fires at the end of every turn**, not only when the node's work is done. So a node whose expected output isn't produced in its very first turn dies prematurely — and `sessionStopped` also clears `sessionToNode[sessionID]`, discarding the mapping so *later* Stops (after the output finally appears) are ignored.
+**Motivation / bug:** Claude's Stop hook fires at the end of *every* turn, so the current engine (`complete`/`fail`) kills a node the instant it stops without its declared outputs. Instead, amend each node's prompt with a unique completion **UUID** and instruct the model to end its final message with exactly `Task completed, uuid: <uuid>`. The host watches the session transcript on each Stop hook; the step is done only when that sentinel appears. Declared `outputs` are still resolved **best-effort** for `{{binding}}` hand-off, but they no longer gate completion or fail the run.
 
-**Fix:** The **expected output presence** marks the end of a step. On a Stop for a running node, resolve its declared outputs; if they aren't all present yet, treat the Stop as an intermediate turn boundary — keep the node `.running` (and its session mapping) and wait for a later Stop. Only when the outputs are present does the step end (succeed, or pause at a manual gate). A node with **no** declared outputs has nothing to wait for, so its first Stop still ends it (unchanged).
+**Architecture:**
+- **Engine (pure):** generates the token, injects it into the prompt, exposes it on `NodeLaunch`/`NodeRun`, and completes on a host-confirmed `.sessionCompleted` event (renamed from `.sessionStopped`).
+- **Host (`WorkflowManager`):** on the Stop hook, a `CompletionProbe` seam decides whether the sentinel is present; only a match feeds `.sessionCompleted` to the engine. The real probe substring-scans `<transcriptDir>/<sessionID>.jsonl` — the sentinel line the model prints appears verbatim there.
 
-**Design note / non-goal:** With this change, a node whose output *never* appears waits indefinitely rather than failing — the escape hatches are the manual gate, run cancel, and a future per-node `timeout` (Phase 2). Reintroducing a bounded "give up after N turns / timeout" failure is explicitly out of scope for this task and tracked with the known "stranded run" issue.
+**Decisions baked in (flag if you disagree before this task runs):**
+1. The sentinel — not the output file — is the completion signal; a missing declared output is no longer a failure (`ArtifactStore.resolveAvailableOutputs` binds what exists).
+2. `EngineEvent.sessionStopped` → `.sessionCompleted`; the engine only ever hears confirmed completions, the manager filters via the probe.
+3. The completion instruction text is exactly: `When this task is fully complete, end your final message with exactly this line and nothing after it:\nTask completed, uuid: <token>`.
 
-**Files:**
-- Modify: `Sources/HelmCore/Workflow/WorkflowEngine.swift` (the `.sessionStopped` case in `handle(_:)`; replace `complete(nodeID:)` and `fail(nodeID:reason:)` with `onStop(nodeID:sessionID:)`)
-- Test: `Tests/HelmCoreTests/Workflow/WorkflowEngineTests.swift` (replace `testMissingOutputFailsRunUnderHaltPolicy`; add two turn-boundary tests)
+---
 
-- [ ] **Step 1: Update the tests (TDD — these fail against current code)**
+### Part A — models + engine (pure, TDD)
 
-In `Tests/HelmCoreTests/Workflow/WorkflowEngineTests.swift`, **delete** `testMissingOutputFailsRunUnderHaltPolicy` (its "missing output → fail" assertion is exactly the behavior we're removing) and add:
+**Files:** `Sources/HelmCore/Workflow/SessionLauncher.swift`, `WorkflowRun.swift`, `ArtifactStore.swift`, `WorkflowEngine.swift`; test `Tests/HelmCoreTests/Workflow/WorkflowEngineTests.swift`.
+
+- [ ] **Step A1 — carry the token on the launch + node, rename the event.**
+
+In `SessionLauncher.swift`: add `public var completionToken: String` to `NodeLaunch` (as the last stored property + init param), and rename the event `case sessionStopped(sessionID: String)` → `case sessionCompleted(sessionID: String)`.
+
+In `WorkflowRun.swift`: add `public var completionToken: String?` to `NodeRun` (default `nil`, include in the memberwise init and its argument list).
+
+- [ ] **Step A2 — best-effort output resolution.**
+
+In `ArtifactStore.swift`, add (reusing the existing private `filesMatching`/`modificationDate`):
 
 ```swift
-    func testStopWithoutExpectedOutputKeepsNodeRunning() {
-        let launcher = FakeSessionLauncher(projectRoot: root)
-        launcher.artifactsToWrite = [:]   // spec's session writes nothing this turn
-        let engine = WorkflowEngine(
-            document: doc(specGate: .auto), runID: UUID(), projectRoot: root,
-            inputs: ["feature": "x"])
-        let start = engine.start()
-        let specLaunch = start.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
-        launcher.record(specLaunch)
-        // Claude's Stop hook fires at the end of a turn, but the expected output isn't
-        // there yet — so the step has NOT ended: the node stays running, nothing fails.
-        let afterStop = engine.handle(.sessionStopped(sessionID: specLaunch.sessionID))
-        XCTAssertTrue(afterStop.isEmpty)
-        XCTAssertEqual(engine.run.status, .running)
-        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .running)
-        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
-    }
-
-    func testNodeCompletesOnceExpectedOutputAppears() {
-        let launcher = FakeSessionLauncher(projectRoot: root)
-        launcher.artifactsToWrite = [:]   // first turn: no output
-        let engine = WorkflowEngine(
-            document: doc(specGate: .auto), runID: UUID(), projectRoot: root,
-            inputs: ["feature": "x"])
-        let start = engine.start()
-        let specLaunch = start.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
-        launcher.record(specLaunch)
-        // First stop: no output yet -> still running (mapping preserved).
-        XCTAssertTrue(engine.handle(.sessionStopped(sessionID: specLaunch.sessionID)).isEmpty)
-        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .running)
-        // The session eventually writes the expected output, then stops again.
-        try? Data("done".utf8).write(to: root.appendingPathComponent("spec.md"))
-        launcher.artifactsToWrite = ["plan": ["plan.md"]]
-        let afterSecondStop = engine.handle(.sessionStopped(sessionID: specLaunch.sessionID))
-        // spec now succeeds (output present) and plan launches.
-        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .succeeded)
-        XCTAssertTrue(afterSecondStop.contains { if case .launch(let l) = $0 { l.nodeID == "plan" } else { false } })
+    /// Like ``resolveOutputs`` but never throws: returns only the outputs that
+    /// currently have a match. Used once a step is confirmed complete by its sentinel,
+    /// where a missing declared output is not fatal — just an unbound artifact.
+    public func resolveAvailableOutputs(_ outputs: [String: String], since: Date) -> [String: String] {
+        var result: [String: String] = [:]
+        for (name, glob) in outputs {
+            let newest = filesMatching(glob: glob)
+                .compactMap { url -> (URL, Date)? in
+                    guard let d = modificationDate(url), d >= since.addingTimeInterval(-0.001) else { return nil }
+                    return (url, d)
+                }
+                .sorted { $0.1 > $1.1 }.first?.0
+            if let newest { result[name] = newest.path }
+        }
+        return result
     }
 ```
 
-- [ ] **Step 2: Run to verify the new tests fail**
+- [ ] **Step A3 — engine: token factory, prompt injection, completion.**
 
-Run: `swift test --filter WorkflowEngineTests`
-Expected: `testStopWithoutExpectedOutputKeepsNodeRunning` FAILS (current code fails the node/run on the empty-output Stop) and `testNodeCompletesOnceExpectedOutputAppears` FAILS (current code discards the session→node mapping on the first Stop, so the second Stop is ignored).
-
-- [ ] **Step 3: Implement the fix in `WorkflowEngine.swift`**
-
-Replace the `.sessionStopped` case in `handle(_:)` with:
+In `WorkflowEngine.swift`:
+- Add a stored `private let completionToken: () -> String` and an init parameter `completionTokenFactory: @escaping () -> String = { UUID().uuidString }` (store it into `completionToken`).
+- In `launchEffect(for:)`: generate `let token = completionToken()`, set `$0.completionToken = token` in the `run.update` block, pass `completionToken: token` to `NodeLaunch(...)`, and call `buildPrompt(for: def, completionToken: token)`.
+- Change `buildPrompt(for:)` to `buildPrompt(for def: NodeDef, completionToken: String)` and, just before `return prompt`, append:
 
 ```swift
-        case .sessionStopped(let sessionID):
+        prompt += "\n\nWhen this task is fully complete, end your final message with " +
+                  "exactly this line and nothing after it:\nTask completed, uuid: \(completionToken)"
+```
+
+- Replace the `.sessionStopped` case in `handle(_:)`:
+
+```swift
+        case .sessionCompleted(let sessionID):
             guard let nodeID = sessionToNode[sessionID] else { return [] }
-            // Ignore stops for a node no longer running (gate-approved, cancelled, or a
-            // duplicate/out-of-order Stop hook — real Stop hooks can fire more than once).
+            // Ignore completions for a node no longer running (gate-approved, cancelled,
+            // or a duplicate confirmation).
             guard run.nodeRun(id: nodeID)?.status == .running else { return [] }
-            return onStop(nodeID: nodeID, sessionID: sessionID)
+            sessionToNode[sessionID] = nil
+            return onCompleted(nodeID: nodeID)
 ```
 
-Replace the entire `// MARK: - Completion` section (the `complete(nodeID:)` and `fail(nodeID:reason:)` methods) with:
+- Replace the entire `// MARK: - Completion` section (`complete` + `fail`) with:
 
 ```swift
     // MARK: - Completion
 
-    /// A Stop hook fired for a running node. Claude fires Stop at the end of *every*
-    /// turn, so a Stop marks the end of a step only when the node's declared outputs
-    /// are present. If they aren't yet, this is an intermediate turn boundary: keep the
-    /// node running (and its session mapping) and wait for a later Stop. A node with no
-    /// declared outputs has nothing to wait for, so its first Stop ends it.
-    private func onStop(nodeID: String, sessionID: String) -> [EngineEffect] {
+    /// The host confirmed the node's completion sentinel appeared in its transcript.
+    /// Bind whatever declared outputs exist (best-effort — a missing output is no longer
+    /// a failure now that the sentinel, not the file, marks the end), then gate/advance.
+    private func onCompleted(nodeID: String) -> [EngineEffect] {
         guard let def = node(nodeID) else { return [] }
         let started = run.nodeRun(id: nodeID)?.startedAt ?? run.startedAt
-        let resolved: [String: String]
-        do {
-            resolved = try artifacts.resolveOutputs(def.outputs, since: started)
-        } catch {
-            return []   // expected output not present yet — the step has not ended
-        }
-        sessionToNode[sessionID] = nil
-        run.update(nodeID) { $0.artifacts = resolved }
+        run.update(nodeID) { $0.artifacts = artifacts.resolveAvailableOutputs(def.outputs, since: started) }
         if def.gate == .manual {
             run.update(nodeID) { $0.status = .awaitingGate }
             run.status = .paused
@@ -1583,23 +1571,186 @@ Replace the entire `// MARK: - Completion` section (the `complete(nodeID:)` and 
     }
 ```
 
-(There are now no other callers of `fail`; the scheduler-cycle path in `advance()` and the inline gate-rejection failure already set `run.status = .failed` themselves.)
+(The `fail` method is now unreferenced — delete it. `advance()`'s scheduler-cycle path and the inline gate-rejection failure set `run.status = .failed` themselves.)
 
-- [ ] **Step 4: Run to verify the engine tests pass**
+- [ ] **Step A4 — engine tests (TDD).**
 
-Run: `swift test --filter WorkflowEngineTests`
-Expected: PASS. The unchanged tests still pass because `FakeSessionLauncher.record` writes each node's artifacts at launch, so the output is already present when the single Stop fires — those nodes complete on the first Stop exactly as before.
+In `WorkflowEngineTests.swift`: rename every `.sessionStopped(` to `.sessionCompleted(` (in the `drain` helper and all tests — `drain` now drives confirmed completions). **Delete** `testMissingOutputFailsRunUnderHaltPolicy` and add:
 
-- [ ] **Step 5: Run the full suite (incl. the golden e2e)**
+```swift
+    func testCompletionBindsAvailableOutputsAndDoesNotFailOnMissing() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = [:]   // spec produces no file this run
+        let engine = WorkflowEngine(document: doc(specGate: .auto), runID: UUID(),
+                                    projectRoot: root, inputs: ["feature": "x"])
+        let start = engine.start()
+        let specLaunch = start.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        launcher.record(specLaunch)
+        // Host confirmed the sentinel -> the step ends and succeeds even with no output file.
+        let after = engine.handle(.sessionCompleted(sessionID: specLaunch.sessionID))
+        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .succeeded)
+        XCTAssertTrue(after.contains { if case .launch(let l) = $0 { l.nodeID == "plan" } else { false } })
+    }
+
+    func testLaunchPromptCarriesCompletionSentinel() {
+        let engine = WorkflowEngine(document: doc(specGate: .auto), runID: UUID(),
+                                    projectRoot: root, inputs: ["feature": "x"],
+                                    completionTokenFactory: { "TOKEN-123" })
+        let specLaunch = engine.start().compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        XCTAssertEqual(specLaunch.completionToken, "TOKEN-123")
+        XCTAssertTrue(specLaunch.prompt.contains("Task completed, uuid: TOKEN-123"))
+        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.completionToken, "TOKEN-123")
+    }
+```
+
+Run `swift test --filter WorkflowEngineTests` → PASS. Commit Part A:
+```bash
+git add Sources/HelmCore/Workflow/{SessionLauncher,WorkflowRun,ArtifactStore,WorkflowEngine}.swift Tests/HelmCoreTests/Workflow/WorkflowEngineTests.swift
+git commit -m "feat(workflow): per-node completion sentinel + best-effort outputs (engine)"
+```
+
+---
+
+### Part B — host detection (`WorkflowManager` + probe, TDD)
+
+**Files:** new `Sources/HelmCore/Workflow/CompletionProbe.swift`; modify `WorkflowManager.swift`; tests `Tests/HelmCoreTests/Workflow/WorkflowManagerTests.swift`, `WorkflowGoldenRunTests.swift`.
+
+- [ ] **Step B1 — the probe seam + real implementation.**
+
+Create `Sources/HelmCore/Workflow/CompletionProbe.swift`:
+
+```swift
+import Foundation
+
+/// Decides whether a node's session has emitted its completion sentinel. A seam so
+/// ``WorkflowManager`` stays testable without real transcript files.
+public protocol CompletionProbe: Sendable {
+    func sawCompletion(sessionID: String, token: String, projectRoot: URL) -> Bool
+}
+
+/// Real probe: the sentinel line the model was asked to print (`Task completed,
+/// uuid: <token>`) appears verbatim in the session's JSONL transcript, so a
+/// substring scan of that file suffices.
+public struct TranscriptCompletionProbe: CompletionProbe {
+    public init() {}
+    public func sawCompletion(sessionID: String, token: String, projectRoot: URL) -> Bool {
+        let file = TranscriptPath.transcriptDirectory(forProjectPath: projectRoot.path)
+            .appendingPathComponent("\(sessionID).jsonl")
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return false }
+        return text.contains("Task completed, uuid: \(token)")
+    }
+}
+```
+
+- [ ] **Step B2 — manager: probe injection + per-session metadata + filtered Stop.**
+
+In `WorkflowManager.swift`:
+- Add `private let probe: CompletionProbe` and init param `probe: CompletionProbe = TranscriptCompletionProbe()`.
+- Replace `private var sessionToRun: [String: UUID] = [:]` with a small metadata map:
+
+```swift
+    private struct SessionInfo { let runID: UUID; let token: String; let projectRoot: URL }
+    private var sessionInfo: [String: SessionInfo] = [:]
+```
+
+- In `interpret`'s `.launch` case, record it:
+
+```swift
+            case .launch(let nodeLaunch):
+                sessionInfo[nodeLaunch.sessionID] = SessionInfo(
+                    runID: runID, token: nodeLaunch.completionToken,
+                    projectRoot: URL(fileURLWithPath: nodeLaunch.workingDirectory))
+                launcher.launch(nodeLaunch)
+```
+
+- Replace `sessionStopped(sessionID:)`:
+
+```swift
+    /// The Stop hook fired for `sessionID`. A Stop fires every turn, so advance the run
+    /// only once the model has emitted its completion sentinel into the transcript.
+    public func sessionStopped(sessionID: String) {
+        guard let info = sessionInfo[sessionID], let engine = engines[info.runID] else { return }
+        guard probe.sawCompletion(sessionID: sessionID, token: info.token, projectRoot: info.projectRoot)
+        else { return }   // just a turn boundary — keep waiting
+        interpret(engine.handle(.sessionCompleted(sessionID: sessionID)), runID: info.runID)
+    }
+```
+
+(No `AppState` change needed: the default `probe` is the real `TranscriptCompletionProbe`, and the hook path still calls `workflows.sessionStopped(sessionID:)`.)
+
+- [ ] **Step B3 — manager tests (TDD).**
+
+Add a controllable fake probe to `WorkflowManagerTests.swift`:
+
+```swift
+    private final class FakeCompletionProbe: CompletionProbe {
+        var completed = Set<String>()   // sessionIDs whose sentinel is "present"
+        func sawCompletion(sessionID: String, token: String, projectRoot: URL) -> Bool {
+            completed.contains(sessionID)
+        }
+    }
+```
+
+Existing tests that drive completion (`testFullRunSucceeds…`, `testManualGatePausesUntilApproved`, `testCancel…`) must construct the manager with a fake probe and mark sessions complete before each `sessionStopped`. Update `drainStops` to mark-then-stop:
+
+```swift
+    private func drainStops(_ manager: WorkflowManager, _ launcher: FakeSessionLauncher,
+                            _ probe: FakeCompletionProbe) {
+        var stopped = Set<String>()
+        while true {
+            guard let next = launcher.launches.map(\.sessionID).first(where: { !stopped.contains($0) })
+            else { break }
+            stopped.insert(next)
+            probe.completed.insert(next)                 // sentinel present
+            manager.sessionStopped(sessionID: next)
+        }
+    }
+```
+
+Thread a `FakeCompletionProbe` through each manager construction (`WorkflowManager(launcher: launcher, probe: probe)`) and pass it to `drainStops`. **Replace** `testMissingOutputFailsRunAndBlocksDependents` with:
+
+```swift
+    func testStopWithoutSentinelWaits_thenCompletesWhenSentinelAppears() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
+        let probe = FakeCompletionProbe()
+        let manager = WorkflowManager(launcher: launcher, probe: probe)
+        let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "x"])
+        let specSession = launcher.launches[0].sessionID
+
+        // A Stop with no sentinel is just a turn boundary — spec stays running, no plan.
+        manager.sessionStopped(sessionID: specSession)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .running)
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
+
+        // Sentinel appears; the next Stop completes spec and launches plan.
+        probe.completed.insert(specSession)
+        manager.sessionStopped(sessionID: specSession)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .succeeded)
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "plan" })
+    }
+```
+
+- [ ] **Step B4 — golden e2e: inject an always-complete probe.**
+
+The stub in `WorkflowGoldenRunTests.swift` is a one-shot binary (writes its file, exits) and produces no `~/.claude` transcript, so the real probe can't see a sentinel. Add a tiny test probe and inject it — a Stop for the one-shot stub *is* its completion:
+
+```swift
+    private struct AlwaysCompleteProbe: CompletionProbe {
+        func sawCompletion(sessionID: String, token: String, projectRoot: URL) -> Bool { true }
+    }
+```
+
+Change the manager construction to `WorkflowManager(launcher: launcher, probe: AlwaysCompleteProbe())`. The rest of the test is unchanged: the stub writes `out/spec.md`/`out/plan.md`, `resolveAvailableOutputs` binds them, and the run reaches `.succeeded` with the artifacts persisted.
+
+- [ ] **Step B5 — full suite + commit.**
 
 Run: `swift test`
-Expected: PASS with zero failures, including `WorkflowGoldenRunTests` (the stub binary writes its artifact before Stop, so the success path is unchanged).
-
-- [ ] **Step 6: Commit**
+Expected: PASS, zero failures (engine, manager, golden, and all authoring tests).
 
 ```bash
-git add Sources/HelmCore/Workflow/WorkflowEngine.swift Tests/HelmCoreTests/Workflow/WorkflowEngineTests.swift
-git commit -m "fix(workflow): expected output marks step end; Stop without it keeps waiting"
+git add Sources/HelmCore/Workflow/CompletionProbe.swift Sources/HelmCore/Workflow/WorkflowManager.swift Tests/HelmCoreTests/Workflow/WorkflowManagerTests.swift Tests/HelmCoreTests/Workflow/WorkflowGoldenRunTests.swift
+git commit -m "feat(workflow): host detects completion sentinel in the transcript before advancing"
 ```
 
 ---
@@ -1659,8 +1810,8 @@ Use superpowers:finishing-a-development-branch to merge/PR `feat/workflow-author
 - Entry points: toolbar menu on both surfaces + empty-state affordance → Task 7. ✓
 - Editable skill combo box → Task 6 (`skillField`). ✓
 - `needs` earlier-nodes-only; inputs bound via pickers → Task 6 (`needsMenu`, `inputsEditor`). ✓
-- Expected output marks the end of a workflow step (execution fix) → Task 8. ✓
-- Testing: validator table, serialization round-trip, writer FS tests, engine turn-boundary tests, full-suite regression, manual checklist → Tasks 1-3, 8, 9. ✓
+- Completion sentinel (per-node UUID emitted by the model) marks the end of a workflow step; host detects it in the transcript (execution fix) → Task 8. ✓
+- Testing: validator table, serialization round-trip, writer FS tests, engine sentinel + prompt tests, manager probe-filtered Stop test, golden e2e, full-suite regression, manual checklist → Tasks 1-3, 8, 9. ✓
 
 **Placeholder scan:** No TBD/TODO; every code step shows complete code and an exact command with expected output.
 
