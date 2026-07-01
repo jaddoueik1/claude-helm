@@ -30,4 +30,16 @@ final class SuperpowersServiceTests: XCTestCase {
         XCTAssertNil(d.date)
         XCTAssertEqual(d.title, "Owner portal backend")
     }
+
+    // MARK: - Sorting
+
+    func testSortDateDescThenTitleThenUndatedLast() {
+        let a = SuperDoc.make(kind: .spec, fileName: "2026-05-01-bbb.md", dirRelPath: "x", sizeBytes: 0)
+        let b = SuperDoc.make(kind: .spec, fileName: "2026-05-10-aaa.md", dirRelPath: "x", sizeBytes: 0)
+        let sameDay = SuperDoc.make(kind: .spec, fileName: "2026-05-10-zzz.md", dirRelPath: "x", sizeBytes: 0)
+        let undated = SuperDoc.make(kind: .spec, fileName: "manual.md", dirRelPath: "x", sizeBytes: 0)
+        let result = SuperpowersService.sorted([a, undated, sameDay, b])
+        XCTAssertEqual(result.map(\.fileName),
+            ["2026-05-10-aaa.md", "2026-05-10-zzz.md", "2026-05-01-bbb.md", "manual.md"])
+    }
 }
