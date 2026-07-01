@@ -24,6 +24,10 @@ final class WorkflowGoldenRunTests: XCTestCase {
         return url.path
     }
 
+    private struct AlwaysCompleteProbe: CompletionProbe {
+        func sawCompletion(sessionID: String, token: String, projectRoot: URL) -> Bool { true }
+    }
+
     func testGoldenRunThroughRealSubprocess() throws {
         let stub = try writeStubBinary()
         let env = ShellEnvironment(claudePath: stub,
@@ -45,7 +49,7 @@ final class WorkflowGoldenRunTests: XCTestCase {
         let launcher = StubSessionLauncher(
             sessions: sessions, project: project, projectRoot: root,
             outputsByNode: ["spec": "out/spec.md", "plan": "out/plan.md"])
-        let manager = WorkflowManager(launcher: launcher)
+        let manager = WorkflowManager(launcher: launcher, probe: AlwaysCompleteProbe())
         launcher.manager = manager
 
         let done = expectation(description: "run reaches a terminal state")

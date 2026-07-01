@@ -17,15 +17,19 @@ public final class WorkflowManager {
 
     private let launcher: SessionLauncher
     private let sessionIDFactory: () -> String
+    private let probe: CompletionProbe
     private var engines: [UUID: WorkflowEngine] = [:]
     private var stores: [UUID: RunStore] = [:]
     private var documents: [UUID: WorkflowDocument] = [:]
-    private var sessionToRun: [String: UUID] = [:]
+    private struct SessionInfo { let runID: UUID; let token: String; let projectRoot: URL }
+    private var sessionInfo: [String: SessionInfo] = [:]
 
     public init(launcher: SessionLauncher,
-                sessionIDFactory: @escaping () -> String = { UUID().uuidString.lowercased() }) {
+                sessionIDFactory: @escaping () -> String = { UUID().uuidString.lowercased() },
+                probe: CompletionProbe = TranscriptCompletionProbe()) {
         self.launcher = launcher
         self.sessionIDFactory = sessionIDFactory
+        self.probe = probe
     }
 
     // MARK: - Launch
@@ -45,10 +49,13 @@ public final class WorkflowManager {
 
     // MARK: - Events from the host
 
-    /// The Stop hook fired for `sessionID`. Advances the owning run.
+    /// The Stop hook fired for `sessionID`. A Stop fires every turn, so advance the run
+    /// only once the model has emitted its completion sentinel into the transcript.
     public func sessionStopped(sessionID: String) {
-        guard let runID = sessionToRun[sessionID], let engine = engines[runID] else { return }
-        interpret(engine.handle(.sessionStopped(sessionID: sessionID)), runID: runID)
+        guard let info = sessionInfo[sessionID], let engine = engines[info.runID] else { return }
+        guard probe.sawCompletion(sessionID: sessionID, token: info.token, projectRoot: info.projectRoot)
+        else { return }   // just a turn boundary — keep waiting
+        interpret(engine.handle(.sessionCompleted(sessionID: sessionID)), runID: info.runID)
     }
 
     public func approveGate(runID: UUID, nodeID: String) {
@@ -93,7 +100,9 @@ public final class WorkflowManager {
         for effect in effects {
             switch effect {
             case .launch(let nodeLaunch):
-                sessionToRun[nodeLaunch.sessionID] = runID
+                sessionInfo[nodeLaunch.sessionID] = SessionInfo(
+                    runID: runID, token: nodeLaunch.completionToken,
+                    projectRoot: URL(fileURLWithPath: nodeLaunch.workingDirectory))
                 launcher.launch(nodeLaunch)
             case .awaitGate, .nodeFailed, .finished:
                 break   // reflected in engine.run, mirrored by sync() below

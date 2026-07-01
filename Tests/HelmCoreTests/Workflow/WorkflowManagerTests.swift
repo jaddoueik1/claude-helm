@@ -28,6 +28,13 @@ final class WorkflowManagerTests: XCTestCase {
             ])
     }
 
+    private final class FakeCompletionProbe: CompletionProbe {
+        var completed = Set<String>()   // sessionIDs whose sentinel is "present"
+        func sawCompletion(sessionID: String, token: String, projectRoot: URL) -> Bool {
+            completed.contains(sessionID)
+        }
+    }
+
     func testStartRunLaunchesFirstNodeAndPersists() throws {
         let launcher = FakeSessionLauncher(projectRoot: root)
         let manager = WorkflowManager(launcher: launcher)
@@ -46,12 +53,14 @@ final class WorkflowManagerTests: XCTestCase {
 
     /// Simulate the Stop hook for every launched-but-not-yet-stopped session
     /// until no new sessions appear — mirroring how real Stop hooks arrive.
-    private func drainStops(_ manager: WorkflowManager, _ launcher: FakeSessionLauncher) {
+    private func drainStops(_ manager: WorkflowManager, _ launcher: FakeSessionLauncher,
+                            _ probe: FakeCompletionProbe) {
         var stopped = Set<String>()
         while true {
             guard let next = launcher.launches.map(\.sessionID).first(where: { !stopped.contains($0) })
             else { break }
             stopped.insert(next)
+            probe.completed.insert(next)                 // sentinel present
             manager.sessionStopped(sessionID: next)
         }
     }
@@ -59,10 +68,11 @@ final class WorkflowManagerTests: XCTestCase {
     func testFullRunSucceedsPersistsAndSubstitutesArtifactPath() throws {
         let launcher = FakeSessionLauncher(projectRoot: root)
         launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
-        let manager = WorkflowManager(launcher: launcher)
+        let probe = FakeCompletionProbe()
+        let manager = WorkflowManager(launcher: launcher, probe: probe)
         let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "voice"])
 
-        drainStops(manager, launcher)
+        drainStops(manager, launcher, probe)
 
         XCTAssertEqual(manager.run(id: runID)?.status, .succeeded)
         XCTAssertEqual(Set(launcher.launches.map(\.nodeID)), ["spec", "plan"])
@@ -79,11 +89,13 @@ final class WorkflowManagerTests: XCTestCase {
     func testManualGatePausesUntilApproved() throws {
         let launcher = FakeSessionLauncher(projectRoot: root)
         launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
-        let manager = WorkflowManager(launcher: launcher)
+        let probe = FakeCompletionProbe()
+        let manager = WorkflowManager(launcher: launcher, probe: probe)
         let runID = manager.startRun(document: doc(specGate: .manual),
                                      projectRoot: root, inputs: ["feature": "x"])
 
         // Spec runs, stops → awaiting gate; plan must NOT launch; run paused.
+        probe.completed.insert(launcher.launches[0].sessionID)
         manager.sessionStopped(sessionID: launcher.launches[0].sessionID)
         XCTAssertEqual(manager.run(id: runID)?.status, .paused)
         XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .awaitingGate)
@@ -93,24 +105,29 @@ final class WorkflowManagerTests: XCTestCase {
 
         // Approve → plan launches; drain → succeeded.
         manager.approveGate(runID: runID, nodeID: "spec")
-        drainStops(manager, launcher)
+        drainStops(manager, launcher, probe)
         XCTAssertEqual(manager.run(id: runID)?.status, .succeeded)
         XCTAssertTrue(launcher.launches.contains { $0.nodeID == "plan" })
     }
 
-    func testMissingOutputFailsRunAndBlocksDependents() throws {
+    func testStopWithoutSentinelWaits_thenCompletesWhenSentinelAppears() throws {
         let launcher = FakeSessionLauncher(projectRoot: root)
-        launcher.artifactsToWrite = [:]   // spec writes nothing → output contract fails
-        let manager = WorkflowManager(launcher: launcher)
+        launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
+        let probe = FakeCompletionProbe()
+        let manager = WorkflowManager(launcher: launcher, probe: probe)
         let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "x"])
+        let specSession = launcher.launches[0].sessionID
 
-        manager.sessionStopped(sessionID: launcher.launches[0].sessionID)
-
-        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
-        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .failed)
+        // A Stop with no sentinel is just a turn boundary — spec stays running, no plan.
+        manager.sessionStopped(sessionID: specSession)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .running)
         XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
-        XCTAssertEqual(try RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir))
-            .load().status, .failed)
+
+        // Sentinel appears; the next Stop completes spec and launches plan.
+        probe.completed.insert(specSession)
+        manager.sessionStopped(sessionID: specSession)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .succeeded)
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "plan" })
     }
 
     func testDocumentIsRetainedPerRun() {
@@ -124,7 +141,8 @@ final class WorkflowManagerTests: XCTestCase {
     func testCancelStopsAdvancementAndPersistsCancelled() throws {
         let launcher = FakeSessionLauncher(projectRoot: root)
         launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
-        let manager = WorkflowManager(launcher: launcher)
+        let probe = FakeCompletionProbe()
+        let manager = WorkflowManager(launcher: launcher, probe: probe)
         let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "x"])
 
         manager.cancelRun(runID: runID)
@@ -132,7 +150,9 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertEqual(try RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir))
             .load().status, .cancelled)
 
-        // A late Stop for the spec session must be a harmless no-op (no advance to plan).
+        // A late Stop for the spec session must be a harmless no-op (no advance to plan),
+        // even if its sentinel is present.
+        probe.completed.insert(launcher.launches[0].sessionID)
         manager.sessionStopped(sessionID: launcher.launches[0].sessionID)
         XCTAssertEqual(manager.run(id: runID)?.status, .cancelled)
         XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
