@@ -667,6 +667,45 @@ final class AppState {
                            projectRoot: URL(fileURLWithPath: project.path), inputs: inputs)
     }
 
+    // MARK: - Workflow authoring
+
+    /// Parse a located workflow file back into a document (for editing / duplicating).
+    func loadWorkflowDocument(_ location: WorkflowLocation) -> WorkflowDocument? {
+        guard let yaml = try? String(contentsOf: location.url, encoding: .utf8) else { return nil }
+        return try? WorkflowParser.parse(yaml: yaml)
+    }
+
+    /// Whether a location is a shipped built-in (Duplicate-only in the UI).
+    func isBuiltIn(_ location: WorkflowLocation) -> Bool {
+        location.scope == .global && BuiltInWorkflows.all[location.name] != nil
+    }
+
+    /// Persist an authored/edited workflow. `project` supplies the project scope path;
+    /// `spaceID` the space scope. `overwriting` is set only when editing in place.
+    @discardableResult
+    func saveWorkflow(_ document: WorkflowDocument,
+                      scope: WorkflowScope,
+                      project: Project?,
+                      spaceID: UUID?,
+                      overwriting: URL?) throws -> URL {
+        let scopes = WorkflowScopes(supportDir: WorkflowScopes.supportDir(),
+                                    spaceID: spaceID, projectPath: project?.path)
+        return try WorkflowWriter(scopes: scopes)
+            .save(document, scope: scope, overwriting: overwriting)
+    }
+
+    func deleteWorkflow(at url: URL) throws {
+        let scopes = WorkflowScopes(supportDir: WorkflowScopes.supportDir(),
+                                    spaceID: nil, projectPath: nil)
+        try WorkflowWriter(scopes: scopes).delete(at: url)
+    }
+
+    /// Spaces available as save targets (for the space-scope picker).
+    var authoringSpaces: [Space] { workspace.spaces }
+
+    /// All projects (for the project-scope picker when authoring globally).
+    var authoringProjects: [Project] { workspace.spaces.flatMap(\.projects) }
+
     // MARK: - Transcript + git refresh
 
     func startWatching(project: Project) {
