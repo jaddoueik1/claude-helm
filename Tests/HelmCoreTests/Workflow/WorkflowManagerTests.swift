@@ -75,4 +75,41 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertEqual(loaded.nodeRun(id: "spec")?.artifacts["spec"],
                        root.appendingPathComponent("spec.md").path)
     }
+
+    func testManualGatePausesUntilApproved() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc(specGate: .manual),
+                                     projectRoot: root, inputs: ["feature": "x"])
+
+        // Spec runs, stops → awaiting gate; plan must NOT launch; run paused.
+        manager.sessionStopped(sessionID: launcher.launches[0].sessionID)
+        XCTAssertEqual(manager.run(id: runID)?.status, .paused)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .awaitingGate)
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
+        XCTAssertEqual(try RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir))
+            .load().status, .paused)
+
+        // Approve → plan launches; drain → succeeded.
+        manager.approveGate(runID: runID, nodeID: "spec")
+        drainStops(manager, launcher)
+        XCTAssertEqual(manager.run(id: runID)?.status, .succeeded)
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "plan" })
+    }
+
+    func testMissingOutputFailsRunAndBlocksDependents() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = [:]   // spec writes nothing → output contract fails
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "x"])
+
+        manager.sessionStopped(sessionID: launcher.launches[0].sessionID)
+
+        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .failed)
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
+        XCTAssertEqual(try RunStore(runDir: URL(fileURLWithPath: manager.run(id: runID)!.runDir))
+            .load().status, .failed)
+    }
 }
