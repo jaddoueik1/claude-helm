@@ -6,6 +6,10 @@ public enum FileService {
     public static let maxList: Int = 20_000
     private static let excludeDirs: Set<String> = [".git", "node_modules", "target", "build", "dist", ".build"]
 
+    /// Ignore SIGPIPE once so writing to a formatter that has already exited returns an error
+    /// instead of terminating the process (Rust's runtime does this by default).
+    private static let ignoreSigpipe: Void = { signal(SIGPIPE, SIG_IGN); return () }()
+
     /// Lexical join + containment (reject absolute, drive letter, `..`). Mirrors the Rust `resolve_in_root`.
     public static func resolveInRoot(root: String, rel: String) -> String? {
         if rel.contains(":") { return nil }
@@ -324,7 +328,7 @@ public enum FileService {
     /// Run a filter via `/usr/bin/env <argv>`, feeding `stdin` and capturing stdout/stderr.
     /// PATH is augmented with the project's node_modules/.bin and common bin dirs. nil if it can't launch.
     /// stdin is written and stderr read on background queues so a large buffer can't deadlock against stdout.
-    private static func runFilter(argv: [String], stdin: Data, cwd: String, extraBin: String) -> (ok: Bool, out: Data, err: String)? {
+    private static func runFilter(argv: [String], stdin: Data, cwd: String, extraBin: String) -> (code: Int32, out: Data, err: String)? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         p.arguments = argv
@@ -335,9 +339,10 @@ public enum FileService {
         p.environment = env
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         p.standardInput = inPipe; p.standardOutput = outPipe; p.standardError = errPipe
+        _ = ignoreSigpipe
         do { try p.run() } catch { return nil }
         DispatchQueue.global().async {
-            inPipe.fileHandleForWriting.write(stdin)
+            try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
             try? inPipe.fileHandleForWriting.close()
         }
         var errData = Data()
@@ -349,7 +354,7 @@ public enum FileService {
         let out = outPipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         sem.wait()
-        return (p.terminationStatus == 0, out, String(decoding: errData, as: UTF8.self))
+        return (p.terminationStatus, out, String(decoding: errData, as: UTF8.self))
     }
 
     /// Format `content` with the language's formatter (chosen from the extension allowlist), feeding the
@@ -366,8 +371,12 @@ public enum FileService {
             guard let r = runFilter(argv: argv, stdin: Data(content.utf8), cwd: root, extraBin: "\(root)/node_modules/.bin") else {
                 return FileFormatResult(ok: false, stderr: "formatter not available")
             }
+            // env exits 126/127 when the formatter binary is missing/not executable → distinct sentinel (matches Rust).
+            if r.code == 126 || r.code == 127 {
+                return FileFormatResult(ok: false, stderr: "formatter not available")
+            }
             // Guard against a formatter that exits 0 but emits nothing on non-empty input.
-            if r.ok && (!r.out.isEmpty || content.isEmpty) {
+            if r.code == 0 && (!r.out.isEmpty || content.isEmpty) {
                 return FileFormatResult(ok: true, formatted: String(decoding: r.out, as: UTF8.self))
             }
             return FileFormatResult(ok: false, stderr: r.err.isEmpty ? "formatter failed" : r.err)
