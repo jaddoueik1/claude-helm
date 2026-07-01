@@ -106,6 +106,9 @@ final class AppState {
         terminals.onProcessTerminated = { [weak self] sessionID, code in
             Task { @MainActor in self?.handleProcessTermination(sessionID: sessionID, exitCode: code) }
         }
+        terminals.onOpenLink = { [weak self] projectID, url in
+            Task { @MainActor in self?.openLink(url, projectID: projectID) }
+        }
     }
 
     // MARK: - Bootstrap

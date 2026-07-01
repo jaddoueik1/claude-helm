@@ -25,6 +25,9 @@ final class SessionIO: NSObject, LocalProcessDelegate, TerminalViewDelegate {
     private var localRows: UInt16 = 24
 
     var onTerminated: ((Int32) -> Void)?
+    /// Routes a clicked terminal link (set by TerminalController). When unset,
+    /// SessionIO falls back to opening the link in the system browser.
+    var onOpenLink: ((URL) -> Void)?
     private(set) var isRunning = true
 
     init(launch: SessionLaunch) {
@@ -130,7 +133,12 @@ final class SessionIO: NSObject, LocalProcessDelegate, TerminalViewDelegate {
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        if let url = URL(string: link) { NSWorkspace.shared.open(url) }
+        guard let url = URL(string: link) else { return }
+        if let onOpenLink {
+            onOpenLink(url)            // SwiftTerm delegate callbacks arrive on the main thread
+        } else {
+            NSWorkspace.shared.open(url)
+        }
     }
     func bell(source: TerminalView) {}
     func clipboardCopy(source: TerminalView, content: Data) {
