@@ -1475,7 +1475,136 @@ git commit -m "feat(workflow-ui): manage-workflows library sheet + toolbar/empty
 
 ---
 
-## Task 8: Full-suite regression + manual verification
+## Task 8: Expected-output-gated step completion (execution bug fix)
+
+> **Added after the initial plan.** This is an **execution-engine** fix (not authoring UI). It pairs with the authoring work: authoring lets a user *declare* a node's expected `outputs`; this makes that declared output actually *mark the end of the step* at runtime.
+
+**Bug:** `WorkflowEngine.complete(nodeID:)` resolves a node's declared `outputs` the instant the Stop hook fires and, if any are missing, calls `fail(...)` → the node and the whole run go `.failed`. But Claude's **Stop hook fires at the end of every turn**, not only when the node's work is done. So a node whose expected output isn't produced in its very first turn dies prematurely — and `sessionStopped` also clears `sessionToNode[sessionID]`, discarding the mapping so *later* Stops (after the output finally appears) are ignored.
+
+**Fix:** The **expected output presence** marks the end of a step. On a Stop for a running node, resolve its declared outputs; if they aren't all present yet, treat the Stop as an intermediate turn boundary — keep the node `.running` (and its session mapping) and wait for a later Stop. Only when the outputs are present does the step end (succeed, or pause at a manual gate). A node with **no** declared outputs has nothing to wait for, so its first Stop still ends it (unchanged).
+
+**Design note / non-goal:** With this change, a node whose output *never* appears waits indefinitely rather than failing — the escape hatches are the manual gate, run cancel, and a future per-node `timeout` (Phase 2). Reintroducing a bounded "give up after N turns / timeout" failure is explicitly out of scope for this task and tracked with the known "stranded run" issue.
+
+**Files:**
+- Modify: `Sources/HelmCore/Workflow/WorkflowEngine.swift` (the `.sessionStopped` case in `handle(_:)`; replace `complete(nodeID:)` and `fail(nodeID:reason:)` with `onStop(nodeID:sessionID:)`)
+- Test: `Tests/HelmCoreTests/Workflow/WorkflowEngineTests.swift` (replace `testMissingOutputFailsRunUnderHaltPolicy`; add two turn-boundary tests)
+
+- [ ] **Step 1: Update the tests (TDD — these fail against current code)**
+
+In `Tests/HelmCoreTests/Workflow/WorkflowEngineTests.swift`, **delete** `testMissingOutputFailsRunUnderHaltPolicy` (its "missing output → fail" assertion is exactly the behavior we're removing) and add:
+
+```swift
+    func testStopWithoutExpectedOutputKeepsNodeRunning() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = [:]   // spec's session writes nothing this turn
+        let engine = WorkflowEngine(
+            document: doc(specGate: .auto), runID: UUID(), projectRoot: root,
+            inputs: ["feature": "x"])
+        let start = engine.start()
+        let specLaunch = start.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        launcher.record(specLaunch)
+        // Claude's Stop hook fires at the end of a turn, but the expected output isn't
+        // there yet — so the step has NOT ended: the node stays running, nothing fails.
+        let afterStop = engine.handle(.sessionStopped(sessionID: specLaunch.sessionID))
+        XCTAssertTrue(afterStop.isEmpty)
+        XCTAssertEqual(engine.run.status, .running)
+        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .running)
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
+    }
+
+    func testNodeCompletesOnceExpectedOutputAppears() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = [:]   // first turn: no output
+        let engine = WorkflowEngine(
+            document: doc(specGate: .auto), runID: UUID(), projectRoot: root,
+            inputs: ["feature": "x"])
+        let start = engine.start()
+        let specLaunch = start.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        launcher.record(specLaunch)
+        // First stop: no output yet -> still running (mapping preserved).
+        XCTAssertTrue(engine.handle(.sessionStopped(sessionID: specLaunch.sessionID)).isEmpty)
+        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .running)
+        // The session eventually writes the expected output, then stops again.
+        try? Data("done".utf8).write(to: root.appendingPathComponent("spec.md"))
+        launcher.artifactsToWrite = ["plan": ["plan.md"]]
+        let afterSecondStop = engine.handle(.sessionStopped(sessionID: specLaunch.sessionID))
+        // spec now succeeds (output present) and plan launches.
+        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .succeeded)
+        XCTAssertTrue(afterSecondStop.contains { if case .launch(let l) = $0 { l.nodeID == "plan" } else { false } })
+    }
+```
+
+- [ ] **Step 2: Run to verify the new tests fail**
+
+Run: `swift test --filter WorkflowEngineTests`
+Expected: `testStopWithoutExpectedOutputKeepsNodeRunning` FAILS (current code fails the node/run on the empty-output Stop) and `testNodeCompletesOnceExpectedOutputAppears` FAILS (current code discards the session→node mapping on the first Stop, so the second Stop is ignored).
+
+- [ ] **Step 3: Implement the fix in `WorkflowEngine.swift`**
+
+Replace the `.sessionStopped` case in `handle(_:)` with:
+
+```swift
+        case .sessionStopped(let sessionID):
+            guard let nodeID = sessionToNode[sessionID] else { return [] }
+            // Ignore stops for a node no longer running (gate-approved, cancelled, or a
+            // duplicate/out-of-order Stop hook — real Stop hooks can fire more than once).
+            guard run.nodeRun(id: nodeID)?.status == .running else { return [] }
+            return onStop(nodeID: nodeID, sessionID: sessionID)
+```
+
+Replace the entire `// MARK: - Completion` section (the `complete(nodeID:)` and `fail(nodeID:reason:)` methods) with:
+
+```swift
+    // MARK: - Completion
+
+    /// A Stop hook fired for a running node. Claude fires Stop at the end of *every*
+    /// turn, so a Stop marks the end of a step only when the node's declared outputs
+    /// are present. If they aren't yet, this is an intermediate turn boundary: keep the
+    /// node running (and its session mapping) and wait for a later Stop. A node with no
+    /// declared outputs has nothing to wait for, so its first Stop ends it.
+    private func onStop(nodeID: String, sessionID: String) -> [EngineEffect] {
+        guard let def = node(nodeID) else { return [] }
+        let started = run.nodeRun(id: nodeID)?.startedAt ?? run.startedAt
+        let resolved: [String: String]
+        do {
+            resolved = try artifacts.resolveOutputs(def.outputs, since: started)
+        } catch {
+            return []   // expected output not present yet — the step has not ended
+        }
+        sessionToNode[sessionID] = nil
+        run.update(nodeID) { $0.artifacts = resolved }
+        if def.gate == .manual {
+            run.update(nodeID) { $0.status = .awaitingGate }
+            run.status = .paused
+            return [.awaitGate(nodeID: nodeID)]
+        }
+        run.update(nodeID) { $0.status = .succeeded; $0.endedAt = Date() }
+        return advance()
+    }
+```
+
+(There are now no other callers of `fail`; the scheduler-cycle path in `advance()` and the inline gate-rejection failure already set `run.status = .failed` themselves.)
+
+- [ ] **Step 4: Run to verify the engine tests pass**
+
+Run: `swift test --filter WorkflowEngineTests`
+Expected: PASS. The unchanged tests still pass because `FakeSessionLauncher.record` writes each node's artifacts at launch, so the output is already present when the single Stop fires — those nodes complete on the first Stop exactly as before.
+
+- [ ] **Step 5: Run the full suite (incl. the golden e2e)**
+
+Run: `swift test`
+Expected: PASS with zero failures, including `WorkflowGoldenRunTests` (the stub binary writes its artifact before Stop, so the success path is unchanged).
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add Sources/HelmCore/Workflow/WorkflowEngine.swift Tests/HelmCoreTests/Workflow/WorkflowEngineTests.swift
+git commit -m "fix(workflow): expected output marks step end; Stop without it keeps waiting"
+```
+
+---
+
+## Task 9: Full-suite regression + manual verification
 
 **Files:** none (verification only)
 
@@ -1502,6 +1631,11 @@ Perform each and confirm:
 - [ ] **Delete** a custom workflow → confirm dialog → it disappears from the list and the launch sheet; any existing runs are unaffected.
 - [ ] Try saving a name with spaces/uppercase → Save stays disabled with the "lowercase letters, digits, or hyphens" hint.
 - [ ] Repeat **Manage workflows…** from top-level **mission control** (project-scoped rows won't appear there by design; global/space do).
+- [ ] **Edit routing (T6 review #1):** edit a custom workflow and Save → confirm it updates the *original* file, not a duplicate written to a different project/space.
+- [ ] **Node delete/reorder (T6 review #2):** delete the first / middle / last node and reorder nodes without a crash.
+- [ ] **Dangling refs (T6 review #5):** rename or delete an upstream node that a later node `needs`/binds to → confirm the downstream validation message is understandable and Save is correctly disabled.
+- [ ] **Duplicate names (T6 review #3/#6):** two identically-named outputs, and two empty-id nodes, read/behave sensibly (no crash; validation guides the fix).
+- [ ] **Empty-target edge (T6 review #9):** switching scope to Space with zero spaces (or Project with zero projects) leaves Save disabled without a dead-end crash.
 
 - [ ] **Step 4: Update the project memory**
 
@@ -1525,7 +1659,8 @@ Use superpowers:finishing-a-development-branch to merge/PR `feat/workflow-author
 - Entry points: toolbar menu on both surfaces + empty-state affordance → Task 7. ✓
 - Editable skill combo box → Task 6 (`skillField`). ✓
 - `needs` earlier-nodes-only; inputs bound via pickers → Task 6 (`needsMenu`, `inputsEditor`). ✓
-- Testing: validator table, serialization round-trip, writer FS tests, full-suite regression, manual checklist → Tasks 1-3, 8. ✓
+- Expected output marks the end of a workflow step (execution fix) → Task 8. ✓
+- Testing: validator table, serialization round-trip, writer FS tests, engine turn-boundary tests, full-suite regression, manual checklist → Tasks 1-3, 8, 9. ✓
 
 **Placeholder scan:** No TBD/TODO; every code step shows complete code and an exact command with expected output.
 
