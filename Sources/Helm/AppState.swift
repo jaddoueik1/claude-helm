@@ -19,6 +19,7 @@ struct TerminalTab: Identifiable, Hashable {
 final class AppState {
     enum Selection: Hashable {
         case dashboard
+        case workflows
         case space(UUID)
         case project(UUID)
     }

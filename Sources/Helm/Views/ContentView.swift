@@ -15,6 +15,8 @@ struct ContentView: View {
                 switch app.selection {
                 case .dashboard, .none:
                     DashboardView()
+                case .workflows:
+                    WorkflowsMissionControlView()
                 case .space(let id):
                     if let space = app.workspace.spaces.first(where: { $0.id == id }) {
                         SpaceGraphView(space: space).id(space.id)
