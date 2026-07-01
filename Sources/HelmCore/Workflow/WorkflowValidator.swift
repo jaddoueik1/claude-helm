@@ -1,8 +1,8 @@
 import Foundation
 
 /// Pure validation for a ``WorkflowDocument``. Returns *all* problems (the parser
-/// throws only the first). Extracted verbatim from `WorkflowParser.validate` so the
-/// authoring form and the parser enforce identical rules.
+/// throws only the first). Extracted from `WorkflowParser.validate`, preserving its
+/// rules and message strings so the authoring form and the parser enforce identical rules.
 public enum WorkflowValidator {
     public static func validate(_ doc: WorkflowDocument) -> [WorkflowError] {
         var errors: [WorkflowError] = []
@@ -12,8 +12,12 @@ public enum WorkflowValidator {
         var ids = Set<String>()
         for node in doc.nodes {
             if node.id.isEmpty {
+                // Skip this node's other per-node rules so we never interpolate a
+                // blank id (which would render as "node  needs a skill or prompt").
                 errors.append(.validation("node id is required"))
-            } else if !ids.insert(node.id).inserted {
+                continue
+            }
+            if !ids.insert(node.id).inserted {
                 errors.append(.validation("duplicate node id: \(node.id)"))
             }
             if node.recipe.skill == nil && node.recipe.promptTemplate == nil {
@@ -21,7 +25,7 @@ public enum WorkflowValidator {
             }
         }
 
-        for node in doc.nodes {
+        for node in doc.nodes where !node.id.isEmpty {
             for dep in node.needs where !ids.contains(dep) {
                 errors.append(.validation("node \(node.id) needs unknown node: \(dep)"))
             }
@@ -32,7 +36,7 @@ public enum WorkflowValidator {
             doc.nodes.map { ($0.id, Set($0.outputs.keys)) },
             uniquingKeysWith: { first, _ in first }
         )
-        for node in doc.nodes {
+        for node in doc.nodes where !node.id.isEmpty {
             if node.type != .session {
                 errors.append(.validation("node \(node.id): node type '\(node.type.rawValue)' is not supported in this version"))
             }

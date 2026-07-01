@@ -68,6 +68,12 @@ final class WorkflowValidatorTests: XCTestCase {
             NodeDef(id: "a", recipe: Recipe(promptTemplate: "x"), outputs: ["o": "*.md"]),
             NodeDef(id: "a", recipe: Recipe(promptTemplate: "y"), outputs: ["o": "*.md"]),
         ]))
-        XCTAssertFalse(errs.isEmpty)   // reports the dup; does not trap
+        XCTAssertTrue(errs.contains(.validation("duplicate node id: a")))   // reports the dup; does not trap
+    }
+
+    func testBlankIdNodeDoesNotEmitBlankInterpolatedErrors() {
+        let errs = WorkflowValidator.validate(doc([NodeDef(id: "", recipe: Recipe())]))
+        XCTAssertTrue(errs.contains(.validation("node id is required")))
+        XCTAssertFalse(errs.contains { if case .validation(let m) = $0 { return m.contains("node  ") } else { return false } })
     }
 }
