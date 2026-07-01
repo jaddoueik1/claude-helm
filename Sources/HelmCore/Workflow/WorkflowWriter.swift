@@ -21,8 +21,9 @@ public struct WorkflowWriter {
         case nameExists(String, WorkflowScope)
         case isBuiltIn(String)
         case invalidDocument(String)
-        case roundTripMismatch
+        case roundTripMismatch(String)
         case scopeUnavailable(WorkflowScope)
+        case notManaged(URL)
     }
 
     private let scopes: WorkflowScopes
@@ -60,13 +61,17 @@ public struct WorkflowWriter {
         }
         guard let dir = directory(for: scope) else { throw WriteError.scopeUnavailable(scope) }
         let url = dir.appendingPathComponent("\(document.name).yaml")
-        if FileManager.default.fileExists(atPath: url.path), url != existing {
+        let editingThisFile = existing.map { canonical($0) == canonical(url) } ?? false
+        if FileManager.default.fileExists(atPath: url.path), !editingThisFile {
             throw WriteError.nameExists(document.name, scope)
         }
 
         let yaml = try WorkflowYAML.encode(document)
-        guard let reparsed = try? WorkflowParser.parse(yaml: yaml), reparsed == document else {
-            throw WriteError.roundTripMismatch
+        let reparsed: WorkflowDocument
+        do { reparsed = try WorkflowParser.parse(yaml: yaml) }
+        catch { throw WriteError.roundTripMismatch("encoded YAML failed to parse: \(error)") }
+        guard reparsed == document else {
+            throw WriteError.roundTripMismatch("re-parsed document differs from source")
         }
 
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -75,9 +80,12 @@ public struct WorkflowWriter {
     }
 
     public func delete(at url: URL) throws {
+        guard isWorkflowFile(url), isUnderManagedScope(url) else {
+            throw WriteError.notManaged(url)
+        }
         let name = url.deletingPathExtension().lastPathComponent
         if BuiltInWorkflows.all[name] != nil,
-           url.path.hasPrefix(scopes.globalDir.path + "/") {
+           canonical(url).path.hasPrefix(canonical(scopes.globalDir).path + "/") {
             throw WriteError.isBuiltIn(name)
         }
         try FileManager.default.removeItem(at: url)
@@ -95,5 +103,19 @@ public struct WorkflowWriter {
         switch error {
         case .parse(let m), .validation(let m): return m
         }
+    }
+
+    /// Symlink-resolved, for representation-independent path comparison
+    /// (contentsOfDirectory resolves symlinks; appendingPathComponent does not).
+    private func canonical(_ url: URL) -> URL { url.resolvingSymlinksInPath() }
+
+    private func isWorkflowFile(_ url: URL) -> Bool { ["yaml", "yml"].contains(url.pathExtension) }
+
+    /// True when `url` (symlink-resolved) lives under one of the managed scope dirs.
+    private func isUnderManagedScope(_ url: URL) -> Bool {
+        let target = canonical(url).path
+        return [scopes.globalDir, scopes.spaceDir, scopes.projectDir]
+            .compactMap { $0 }
+            .contains { target.hasPrefix(canonical($0).path + "/") }
     }
 }

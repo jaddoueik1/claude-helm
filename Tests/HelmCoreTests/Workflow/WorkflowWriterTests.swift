@@ -104,4 +104,43 @@ final class WorkflowWriterTests: XCTestCase {
             XCTAssertEqual($0 as? WorkflowWriter.WriteError, .isBuiltIn("new-feature"))
         }
     }
+
+    func testOverwriteAcceptsSymlinkResolvedURL() throws {
+        let url = try writer().save(doc("edit-me"), scope: .project)
+        let dir = url.deletingLastPathComponent()
+        // contentsOfDirectory resolves symlinks in the path, so `listed` differs in
+        // representation from the URL `save` builds internally — the bug this pins.
+        let listed = try FileManager.default
+            .contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent == "edit-me.yaml" }!
+        let edited = WorkflowDocument(name: "edit-me", nodes: [
+            NodeDef(id: "a", recipe: Recipe(promptTemplate: "v2"))
+        ])
+        let saved = try writer().save(edited, scope: .project, overwriting: listed)
+        let back = try WorkflowParser.parse(yaml: String(contentsOf: saved, encoding: .utf8))
+        XCTAssertEqual(back.nodes[0].recipe.promptTemplate, "v2")
+    }
+
+    func testSaveToSpaceScope() throws {
+        let space = UUID()
+        let url = try writer(project: false, space: space).save(doc("space-flow"), scope: .space)
+        XCTAssertTrue(url.path.hasSuffix("/spaces/\(space.uuidString)/workflows/space-flow.yaml"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testDeleteProjectCopyOfBuiltInSucceeds() throws {
+        let url = try writer().save(doc("new-feature"), scope: .project)   // built-in name, project scope
+        try writer().delete(at: url)                                       // allowed outside global
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testDeleteOutsideManagedScopeThrows() {
+        let stray = root.appendingPathComponent("stray.yaml")
+        try? "x".write(to: stray, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try writer().delete(at: stray)) {
+            guard case .notManaged = ($0 as? WorkflowWriter.WriteError) else {
+                return XCTFail("expected .notManaged, got \($0)")
+            }
+        }
+    }
 }
