@@ -114,6 +114,9 @@ final class AppState {
                 store.spaces.flatMap(\.projects).first { $0.path == path }
             })
         self.workflows = WorkflowManager(launcher: launcher)
+        launcher.onLaunched = { [weak self] launch, nodeID in
+            self?.recordWorkflowSession(launch: launch, nodeID: nodeID)
+        }
         terminals.onProcessTerminated = { [weak self] sessionID, code in
             Task { @MainActor in self?.handleProcessTermination(sessionID: sessionID, exitCode: code) }
         }
@@ -684,6 +687,15 @@ final class AppState {
             return workspace.project(withID: running.projectID)
         }
         return nil
+    }
+
+    /// Make a workflow-launched session openable from the run view without
+    /// stealing focus: record a terminal tab, but don't change tab/selection.
+    func recordWorkflowSession(launch: SessionLaunch, nodeID: String) {
+        guard launches[launch.sessionID] == nil else { return }
+        let tab = TerminalTab(id: launch.sessionID, launch: launch, title: "workflow: \(nodeID)")
+        openTerminals[launch.projectID, default: []].append(tab)
+        launches[tab.id] = (launch.projectID, tab)
     }
 
     /// Navigates to a specific session's live terminal so you can watch what
