@@ -62,12 +62,12 @@ struct BrowserPane: View {
                 .textFieldStyle(.roundedBorder)
                 .onSubmit {
                     if let url = LinkClassifier.normalizeAddressBarInput(address) {
-                        model.load(url)
+                        app.openLink(url, in: project)
                     }
                 }
 
             Button {
-                if let url = model.url { NSWorkspace.shared.open(url) }
+                if let url = model.url { app.openLink(url, in: project, override: true) }
             } label: { Image(systemName: "safari") }
             .buttonStyle(.plain)
             .help("Open in system browser")
