@@ -78,4 +78,30 @@ final class SuperpowersServiceTests: XCTestCase {
         try "ignore".write(toFile: specs + "/notes.txt", atomically: true, encoding: .utf8)
         return root
     }
+
+    // MARK: - Reading
+
+    func testReadRejectsTraversal() async {
+        let r = await SuperpowersService.read(projectPath: NSTemporaryDirectory(),
+                                              relPath: "docs/superpowers/../secret.md")
+        XCTAssertEqual(r, .failure(.invalidPath))
+    }
+
+    func testReadRejectsNonMarkdownOrOutsideFolder() async {
+        let bad1 = await SuperpowersService.read(projectPath: NSTemporaryDirectory(),
+                                                 relPath: "docs/superpowers/specs/x.txt")
+        XCTAssertEqual(bad1, .failure(.invalidPath))
+        let bad2 = await SuperpowersService.read(projectPath: NSTemporaryDirectory(), relPath: "README.md")
+        XCTAssertEqual(bad2, .failure(.invalidPath))
+    }
+
+    func testReadReturnsContent() async throws {
+        let root = try makeTempProject()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let listing = await SuperpowersService.list(projectPath: root)
+        let doc = try XCTUnwrap(listing.specs.first)
+        let r = await SuperpowersService.read(projectPath: root, relPath: doc.relPath)
+        guard case .success(let text) = r else { return XCTFail("expected success, got \(r)") }
+        XCTAssertTrue(text.contains("# Beta"))
+    }
 }

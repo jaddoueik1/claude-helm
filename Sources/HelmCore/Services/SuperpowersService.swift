@@ -41,4 +41,16 @@ public enum SuperpowersService {
               let attrs = try? FileManager.default.attributesOfItem(atPath: joined) else { return 0 }
         return (attrs[.size] as? Int) ?? 0
     }
+
+    /// Read a doc's UTF-8 contents. The `relPath` must stay inside `docs/superpowers/` and end in `.md`.
+    public static func read(projectPath: String, relPath: String) async -> Result<String, SuperpowersError> {
+        guard relPath.hasSuffix(".md"),
+              relPath.hasPrefix("docs/superpowers/"),
+              !relPath.contains("..") else { return .failure(.invalidPath) }
+
+        let res = await FileService.read(root: projectPath, rel: relPath)
+        if res.ok { return .success(res.content) }
+        if res.tooLarge { return .failure(.tooLarge) }
+        return .failure(.unreadable)
+    }
 }
