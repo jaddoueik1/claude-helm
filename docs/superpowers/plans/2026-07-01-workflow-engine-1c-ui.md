@@ -867,14 +867,13 @@ In `Sources/Helm/AppState.swift`, add (near the Phase 1B `startWorkflow(named:..
     }
 
     /// Run the *selected* workflow file in the chosen project (no re-resolution by name).
+    /// No navigation here — the sheet is always presented from a workflows surface
+    /// (tab or mission control) that observes `workflows.runs` and shows the new run.
     func startWorkflow(_ location: WorkflowLocation, in project: Project, inputs: [String: String]) {
         guard let yaml = try? String(contentsOf: location.url, encoding: .utf8),
               let document = try? WorkflowParser.parse(yaml: yaml) else { return }
-        let runID = workflows.startRun(document: document,
-                                       projectRoot: URL(fileURLWithPath: project.path), inputs: inputs)
-        selection = .project(project.id)
-        detailTab = .workflows
-        _ = runID
+        workflows.startRun(document: document,
+                           projectRoot: URL(fileURLWithPath: project.path), inputs: inputs)
     }
 ```
 
