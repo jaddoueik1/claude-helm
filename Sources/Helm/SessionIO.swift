@@ -31,6 +31,7 @@ final class SessionIO: NSObject, LocalProcessDelegate, TerminalViewDelegate {
         sessionID = launch.sessionID
         terminalView = TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
         super.init()
+        TerminalScrollFix.install()
         terminalView.terminalDelegate = self
         process = LocalProcess(delegate: self)
         process.startProcess(

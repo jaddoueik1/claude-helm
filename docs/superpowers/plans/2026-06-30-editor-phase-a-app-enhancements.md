@@ -1,0 +1,376 @@
+# Editor Phase A — Plan 1: App Enhancements
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Add Monaco language-worker IntelliSense (no noisy semantic errors), an editor settings menu, opt-in autosave, and per-project tab/cursor persistence — all in the shared editor web app.
+
+**Architecture:** All changes live in one shared file, the Monaco editor app: `helm-windows/src-tauri/remote-assets/editor.html`, mirrored byte-identical into the macOS Swift string `Helm/Sources/Helm/EditorWebApp.swift`. No backend, route, scheme-handler, or Tauri-protocol changes. The app keeps two `localStorage` records — global settings (`helm.editor.settings`) and per-project tabs (`helm.editor.tabs.<projectId>`).
+
+**Tech Stack:** HTML/CSS/vanilla JS + Monaco (already CDN-cached at `/vs/`). Verified by `cargo build` (the file is `include_str!`-embedded) + `swift build` (the embedded string) + a byte-identity diff + manual smoke. Backslash-free (so the Swift `"""` copy is verbatim).
+
+**Plan scope note:** Phase A **Plan 1 of 2** (spec: `docs/superpowers/specs/2026-06-30-editor-phase-a-ux-polish-design.md`). The native-host keep-mounted fix is Plan 2. Semantic (whole-project) diagnostics are deliberately **suppressed** here (false "cannot find module" errors without `node_modules`) — real type-checking is Phase D/LSP.
+
+---
+
+## Task 1: Rewrite `editor.html` with the four enhancements (Windows copy)
+
+**Files:**
+- Modify (replace contents): `helm-windows/src-tauri/remote-assets/editor.html`
+
+- [ ] **Step 1: Replace `editor.html` with the full app below**
+
+Replace the ENTIRE contents of `src-tauri/remote-assets/editor.html` with this. (Authored backslash-free — do not introduce any `\`.)
+
+```html
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Helm Editor</title>
+<style>
+  :root{ --bg:#14121a; --panel:#1b1922; --stroke:#2a2733; --text:#e8e6ef; --muted:#9a96a8; --accent:#a78bfa; }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{font:13px system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--text);display:flex;height:100vh;overflow:hidden}
+  #side{position:relative;width:260px;min-width:160px;background:var(--panel);border-right:1px solid var(--stroke);display:flex;flex-direction:column}
+  #side-head{display:flex;align-items:center;gap:4px;padding:8px;border-bottom:1px solid var(--stroke)}
+  #proj{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #side-head button,.mini{background:transparent;border:0;color:var(--muted);cursor:pointer;font-size:13px;padding:2px 4px;border-radius:4px}
+  #side-head button:hover,.mini:hover{background:#ffffff14;color:var(--text)}
+  #tree{flex:1;overflow:auto;padding:4px 0}
+  .row{display:flex;align-items:center;gap:4px;padding:3px 8px;cursor:pointer;white-space:nowrap}
+  .row:hover{background:#ffffff10}
+  .row .lbl{flex:1;overflow:hidden;text-overflow:ellipsis}
+  .row .mini{visibility:hidden}
+  .row:hover .mini{visibility:visible}
+  #settings{position:absolute;top:40px;left:8px;z-index:10;background:var(--panel);border:1px solid var(--stroke);border-radius:8px;padding:10px;display:none;flex-direction:column;gap:7px;font-size:12px;box-shadow:0 8px 24px #0008}
+  #settings.show{display:flex}
+  #settings label{display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+  #settings input[type=number]{width:50px}
+  #settings input,#settings select{background:var(--bg);color:var(--text);border:1px solid var(--stroke);border-radius:4px;padding:1px 3px}
+  #main{flex:1;display:flex;flex-direction:column;min-width:0}
+  #warn{color:#e0a33e;font-size:12px;padding:0 10px;line-height:0;overflow:hidden;transition:line-height .1s}
+  #warn.show{line-height:28px;border-bottom:1px solid var(--stroke)}
+  #tabs{display:flex;overflow-x:auto;background:var(--panel);border-bottom:1px solid var(--stroke);min-height:34px}
+  .tab{display:flex;align-items:center;gap:6px;padding:6px 10px;border-right:1px solid var(--stroke);cursor:pointer;color:var(--muted);white-space:nowrap}
+  .tab.active{color:var(--text);background:var(--bg)}
+  .tab .x{opacity:.6;font-size:14px}
+  .tab .x:hover{opacity:1;color:#f5726e}
+  #editor{flex:1;min-height:0}
+  @media(max-width:640px){ #side{width:180px} }
+</style></head>
+<body>
+  <div id="side">
+    <div id="side-head">
+      <span id="proj">Files</span>
+      <button id="b-newfile" title="New file">＋</button>
+      <button id="b-newdir" title="New folder">＋📁</button>
+      <button id="b-refresh" title="Refresh">↻</button>
+      <button id="b-settings" title="Settings">⚙</button>
+    </div>
+    <div id="settings">
+      <label><input type="checkbox" id="s-wrap"> Word wrap</label>
+      <label><input type="checkbox" id="s-minimap"> Minimap</label>
+      <label>Font size <input type="number" id="s-font" min="8" max="32" step="1"></label>
+      <label>Theme
+        <select id="s-theme">
+          <option value="vs-dark">Dark</option>
+          <option value="vs">Light</option>
+          <option value="hc-black">High contrast</option>
+        </select></label>
+      <label><input type="checkbox" id="s-autosave"> Autosave</label>
+    </div>
+    <div id="tree">Loading…</div>
+  </div>
+  <div id="main">
+    <div id="warn"></div>
+    <div id="tabs"></div>
+    <div id="editor"></div>
+  </div>
+<script src="/vs/loader.js"></script>
+<script>
+  let token=(location.hash.length>1)?decodeURIComponent(location.hash.slice(1)).trim():(localStorage.getItem('helm_token')||'');
+  if(token) localStorage.setItem('helm_token',token);
+  const pid=new URLSearchParams(location.search).get('projectId')||'';
+  let editor=null, tabs=[], active=-1, liveSession=false;
+
+  // ---- Global settings ----
+  const THEMES=['vs-dark','vs','hc-black'];
+  function loadSettings(){
+    let s={}; try{ s=JSON.parse(localStorage.getItem('helm.editor.settings')||'{}')||{}; }catch(_){}
+    return {
+      wrap: !!s.wrap, minimap: !!s.minimap, autosave: !!s.autosave,
+      fontSize: Math.min(32, Math.max(8, parseInt(s.fontSize,10)||13)),
+      theme: THEMES.indexOf(s.theme)>=0 ? s.theme : 'vs-dark'
+    };
+  }
+  let settings=loadSettings();
+  function saveSettings(){ try{ localStorage.setItem('helm.editor.settings', JSON.stringify(settings)); }catch(_){} }
+  function applySettings(){
+    if(!editor) return;
+    editor.updateOptions({ wordWrap: settings.wrap?'on':'off', minimap:{enabled:settings.minimap}, fontSize:settings.fontSize });
+    monaco.editor.setTheme(settings.theme);
+  }
+
+  // ---- Per-project tab persistence ----
+  const TABS_KEY='helm.editor.tabs.'+pid;
+  let persistTimer=null;
+  function persistTabs(){
+    if(persistTimer) clearTimeout(persistTimer);
+    persistTimer=setTimeout(function(){
+      try{
+        const cursorByPath={};
+        tabs.forEach(function(t){ if(t.cursor) cursorByPath[t.path]=t.cursor; });
+        localStorage.setItem(TABS_KEY, JSON.stringify({
+          openPaths: tabs.map(function(t){ return t.path; }),
+          activePath: active>=0 ? tabs[active].path : null,
+          cursorByPath: cursorByPath
+        }));
+      }catch(_){}
+    }, 300);
+  }
+
+  const LANGS={js:'javascript',jsx:'javascript',mjs:'javascript',cjs:'javascript',ts:'typescript',tsx:'typescript',
+    json:'json',html:'html',htm:'html',css:'css',scss:'scss',less:'less',md:'markdown',markdown:'markdown',
+    py:'python',rs:'rust',go:'go',java:'java',kt:'kotlin',kts:'kotlin',swift:'swift',c:'c',h:'c',m:'objective-c',
+    cpp:'cpp',cc:'cpp',cxx:'cpp',hpp:'cpp',cs:'csharp',rb:'ruby',php:'php',sh:'shell',bash:'shell',zsh:'shell',
+    yml:'yaml',yaml:'yaml',toml:'ini',ini:'ini',cfg:'ini',xml:'xml',sql:'sql',dockerfile:'dockerfile',
+    vue:'html',svelte:'html',lua:'lua',r:'r',dart:'dart',scala:'scala',pl:'perl'};
+  function langOf(path){ const i=path.lastIndexOf('.'); const e=(i>=0?path.slice(i+1):path).toLowerCase(); return LANGS[e]||'plaintext'; }
+  function baseName(p){ const i=p.lastIndexOf('/'); return i>=0?p.slice(i+1):p; }
+  function parentOf(p){ const i=p.lastIndexOf('/'); return i>=0?p.slice(0,i):''; }
+
+  function api(p,opts){ opts=opts||{}; opts.headers=Object.assign({'x-helm-token':token,'ngrok-skip-browser-warning':'true'},opts.headers||{}); return fetch(p,opts); }
+  async function treeList(rel){ const r=await api('/api/file/tree?projectId='+encodeURIComponent(pid)+'&path='+encodeURIComponent(rel||'')); let j=[]; try{ j=await r.json(); }catch(_){} return Array.isArray(j)?j:[]; }
+  async function readFile(path){ const r=await api('/api/file/read?projectId='+encodeURIComponent(pid)+'&path='+encodeURIComponent(path)); return await r.json(); }
+  async function fileOp(url,body,quiet){ const r=await api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({projectId:pid},body))}); let j={}; try{ j=await r.json(); }catch(_){} if(!quiet){ if(j&&j.ok===false) alert(j.stderr||'Operation failed'); await refreshTree(); } return j; }
+  function mkMini(txt,fn){ const b=document.createElement('button'); b.className='mini'; b.textContent=txt; b.onclick=function(e){ e.stopPropagation(); fn(); }; return b; }
+
+  async function renderDir(rel, depth, container){
+    const entries=await treeList(rel); container.innerHTML='';
+    entries.forEach(function(e){
+      const row=document.createElement('div'); row.className='row'; row.style.paddingLeft=(8+depth*14)+'px';
+      const lbl=document.createElement('span'); lbl.className='lbl'; lbl.textContent=(e.is_dir?'▸ ':'   ')+e.name; row.appendChild(lbl);
+      row.appendChild(mkMini('✎',function(){ renameEntry(e); }));
+      row.appendChild(mkMini('🗑',function(){ deleteEntry(e); }));
+      container.appendChild(row);
+      if(e.is_dir){
+        const child=document.createElement('div'); container.appendChild(child); let open=false;
+        lbl.onclick=async function(){ open=!open; lbl.textContent=(open?'▾ ':'▸ ')+e.name; if(open){ await renderDir(e.path, depth+1, child); } else { child.innerHTML=''; } };
+      } else {
+        lbl.onclick=function(){ openFile(e.path); };
+      }
+    });
+    if(!entries.length && depth===0) container.textContent='(empty)';
+  }
+  async function refreshTree(){ await renderDir('', 0, document.getElementById('tree')); }
+
+  function renameEntry(e){ const nn=prompt('Rename to', e.name); if(!nn||!nn.trim()||nn===e.name) return; const par=parentOf(e.path); const to=par?par+'/'+nn.trim():nn.trim(); fileOp('/api/file/rename',{from:e.path,to:to}); }
+  function deleteEntry(e){ if(confirm('Delete '+e.name+'? This cannot be undone.')) fileOp('/api/file/delete',{path:e.path}); }
+
+  function renderTabs(){
+    const t=document.getElementById('tabs'); t.innerHTML='';
+    tabs.forEach(function(tab,i){
+      const d=document.createElement('div'); d.className='tab'+(i===active?' active':'');
+      const dirty=tab.model.getValue()!==tab.saved;
+      d.textContent=(dirty?'● ':'')+baseName(tab.path); d.title=tab.path; d.onclick=function(){ activate(i); };
+      const x=document.createElement('span'); x.className='x'; x.textContent='×'; x.onclick=function(ev){ ev.stopPropagation(); closeTab(i); };
+      d.appendChild(x); t.appendChild(d);
+    });
+  }
+  function activate(i){
+    active=i;
+    if(editor){
+      editor.setModel(tabs[i].model);
+      if(tabs[i].cursor){ editor.setPosition(tabs[i].cursor); editor.revealPositionInCenter(tabs[i].cursor); }
+      editor.focus();
+    }
+    renderTabs(); persistTabs();
+  }
+  function closeTab(i){
+    const tab=tabs[i]; if(tab.model.getValue()!==tab.saved && !confirm('Discard unsaved changes to '+baseName(tab.path)+'?')) return;
+    tab.model.dispose(); tabs.splice(i,1);
+    if(i<active) active--;
+    if(active>=tabs.length) active=tabs.length-1;
+    if(tabs.length){ activate(Math.max(0,active)); } else { active=-1; if(editor) editor.setModel(null); renderTabs(); persistTabs(); }
+  }
+
+  let autosaveTimer=null;
+  function scheduleAutosave(){ if(autosaveTimer) clearTimeout(autosaveTimer); autosaveTimer=setTimeout(function(){ if(settings.autosave) saveActive(); }, 1000); }
+  function onModelChange(){ renderTabs(); if(settings.autosave) scheduleAutosave(); }
+
+  async function openFile(path, restoreCursor, silent){
+    if(!editor){ if(!silent) alert('Editor is still loading — try again in a moment.'); return; }
+    const ex=tabs.findIndex(function(t){ return t.path===path; }); if(ex>=0){ activate(ex); return; }
+    const r=await readFile(path);
+    if(r&&r.too_large){ if(!silent) alert('File is too large to edit.'); return; }
+    if(r&&r.binary){ if(!silent) alert('Binary file — cannot edit.'); return; }
+    if(!r||!r.ok){ if(!silent) alert('Cannot open file: '+((r&&r.stderr)||'error')); return; }
+    const uri=monaco.Uri.file('/'+path);
+    const model=monaco.editor.getModel(uri) || monaco.editor.createModel(r.content, langOf(path), uri);
+    model.onDidChangeContent(onModelChange);
+    tabs.push({ path:path, model:model, saved:r.content, mtime:r.mtime, cursor: restoreCursor||null });
+    activate(tabs.length-1);
+    persistTabs();
+  }
+
+  async function saveActive(){
+    if(active<0) return; const tab=tabs[active]; const val=tab.model.getValue();
+    if(liveSession){
+      const cur=await readFile(tab.path);
+      if(cur&&cur.ok&&cur.mtime!==tab.mtime&&cur.content!==tab.saved){
+        if(!confirm('This file changed on disk since you opened it (a live session may have edited it). Overwrite?')) return;
+      }
+    }
+    const res=await fileOp('/api/file/write',{path:tab.path,content:val}, true);
+    if(res&&res.ok){ tab.saved=val; tab.mtime=res.mtime; renderTabs(); }
+    else { alert('Save failed: '+((res&&res.stderr)||'error')); }
+  }
+
+  async function restoreTabs(){
+    let state=null; try{ state=JSON.parse(localStorage.getItem(TABS_KEY)||'null'); }catch(_){}
+    if(!state || !Array.isArray(state.openPaths)) return;
+    const cursors=state.cursorByPath||{};
+    for(let k=0;k<state.openPaths.length;k++){ await openFile(state.openPaths[k], cursors[state.openPaths[k]]||null, true); }
+    if(state.activePath){ const idx=tabs.findIndex(function(t){ return t.path===state.activePath; }); if(idx>=0) activate(idx); }
+  }
+
+  async function boot(){
+    await refreshTree();
+    await restoreTabs();
+    try{ const s=await (await api('/api/state')).json();
+      liveSession=(s.sessions||[]).some(function(x){ return x.running && x.projectId===pid; });
+      if(liveSession){ const w=document.getElementById('warn'); w.textContent='⚠ A session is live in this project — saving may collide with its edits.'; w.className='show'; }
+    }catch(_){}
+  }
+
+  document.getElementById('b-newfile').onclick=function(){ const p=prompt('New file (path relative to project root)'); if(p&&p.trim()){ fileOp('/api/file/create',{path:p.trim(),kind:'file'}).then(function(){ openFile(p.trim()); }); } };
+  document.getElementById('b-newdir').onclick=function(){ const p=prompt('New folder (path relative to project root)'); if(p&&p.trim()) fileOp('/api/file/create',{path:p.trim(),kind:'dir'}); };
+  document.getElementById('b-refresh').onclick=refreshTree;
+
+  function syncSettingsUI(){
+    document.getElementById('s-wrap').checked=settings.wrap;
+    document.getElementById('s-minimap').checked=settings.minimap;
+    document.getElementById('s-font').value=settings.fontSize;
+    document.getElementById('s-theme').value=settings.theme;
+    document.getElementById('s-autosave').checked=settings.autosave;
+  }
+  document.getElementById('b-settings').onclick=function(){ const p=document.getElementById('settings'); const showing=p.classList.toggle('show'); if(showing) syncSettingsUI(); };
+  document.getElementById('s-wrap').onchange=function(e){ settings.wrap=e.target.checked; saveSettings(); applySettings(); };
+  document.getElementById('s-minimap').onchange=function(e){ settings.minimap=e.target.checked; saveSettings(); applySettings(); };
+  document.getElementById('s-font').onchange=function(e){ settings.fontSize=Math.min(32,Math.max(8,parseInt(e.target.value,10)||13)); e.target.value=settings.fontSize; saveSettings(); applySettings(); };
+  document.getElementById('s-theme').onchange=function(e){ settings.theme=THEMES.indexOf(e.target.value)>=0?e.target.value:'vs-dark'; saveSettings(); applySettings(); };
+  document.getElementById('s-autosave').onchange=function(e){ settings.autosave=e.target.checked; saveSettings(); };
+
+  window.addEventListener('keydown', function(e){ if((e.metaKey||e.ctrlKey) && (e.key==='s'||e.key==='S')){ e.preventDefault(); saveActive(); } });
+
+  window.MonacoEnvironment={ getWorkerUrl:function(){ return '/vs/base/worker/workerMain.js'; } };
+  require.config({ paths:{ vs:'/vs' } });
+  require(['vs/editor/editor.main'], function(){
+    if(monaco.languages.typescript){
+      var diag={ noSemanticValidation:true, noSyntaxValidation:false };
+      var copts={ allowJs:true, allowNonTsExtensions:true, target: monaco.languages.typescript.ScriptTarget.ESNext, moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs };
+      monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions(diag);
+      monaco.languages.typescript.typescriptDefaults.setCompilerOptions(copts);
+      monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions(diag);
+      monaco.languages.typescript.javascriptDefaults.setCompilerOptions(copts);
+    }
+    editor=monaco.editor.create(document.getElementById('editor'), {
+      theme: settings.theme, automaticLayout:true, model:null,
+      minimap:{enabled:settings.minimap}, wordWrap: settings.wrap?'on':'off', fontSize: settings.fontSize
+    });
+    editor.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.KeyS, saveActive);
+    editor.onDidChangeCursorPosition(function(){ if(active>=0){ const pos=editor.getPosition(); tabs[active].cursor={lineNumber:pos.lineNumber, column:pos.column}; persistTabs(); } });
+    boot();
+  });
+</script>
+</body></html>
+```
+
+- [ ] **Step 2: Build + backslash check**
+
+Run: `cd ~/Workspace/personal/helm-windows && cargo build && ! grep -q '\\\\' src-tauri/remote-assets/editor.html && echo "OK: built + backslash-free"`
+Expected: prints `OK: built + backslash-free`.
+
+- [ ] **Step 3: Commit**
+
+```bash
+cd ~/Workspace/personal/helm-windows
+git add src-tauri/remote-assets/editor.html
+git commit -m "feat(editor): language workers, settings, autosave, tab persistence
+
+Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
+```
+
+---
+
+## Task 2: Mirror the app into the macOS Swift string
+
+**Files:**
+- Modify (replace contents): `Helm/Sources/Helm/EditorWebApp.swift`
+
+- [ ] **Step 1: Replace the Swift string with the byte-identical app**
+
+Copy the exact bytes of `helm-windows/src-tauri/remote-assets/editor.html` (Task 1) into the `EditorWebApp.html` `"""` string in `Helm/Sources/Helm/EditorWebApp.swift` (overwrite). It is backslash-free and has no `\(`, so it drops into a Swift `"""` literal unchanged. The wrapper is:
+
+```swift
+import Foundation
+
+enum EditorWebApp {
+    static let html = """
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Helm Editor</title>
+<!-- ...PASTE THE FULL, VERBATIM editor.html FROM TASK 1 HERE... -->
+</body></html>
+"""
+}
+```
+
+Copy the file's exact bytes (don't re-type — avoids drift); the first/last lines shown are the real ones.
+
+- [ ] **Step 2: Build**
+
+Run: `cd ~/Workspace/personal/Helm && swift build`
+Expected: Build succeeds.
+
+- [ ] **Step 3: Verify the two copies are byte-identical**
+
+Run:
+```bash
+cd ~/Workspace/personal/Helm && \
+awk 'f&&/^"""$/{exit} f{print} /static let html = """$/{f=1}' Sources/Helm/EditorWebApp.swift > /tmp/ed-a.html && \
+diff /tmp/ed-a.html ~/Workspace/personal/helm-windows/src-tauri/remote-assets/editor.html && echo "IDENTICAL"
+```
+Expected: prints `IDENTICAL`.
+
+- [ ] **Step 4: Commit**
+
+```bash
+cd ~/Workspace/personal/Helm
+git add Sources/Helm/EditorWebApp.swift
+git commit -m "feat(editor): mirror the enhanced editor app into the macOS server
+
+Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
+```
+
+---
+
+## Manual smoke test (the user runs)
+
+Open the editor on a project (any surface):
+- **Language IntelliSense:** open a `.ts`/`.js` file → typing shows completions + hover; **no** red "cannot find module" squiggles. A `.json` file flags syntax errors but not schema errors.
+- **Settings (⚙):** toggling word-wrap / minimap / font size / theme changes the editor live and **persists across reloads**.
+- **Autosave:** off by default (edits stay dirty until ⌘/Ctrl-S). Turn it on → edits save ~1 s after you stop typing (the live-session/conflict warning still applies).
+- **Tab persistence:** open several files, move the cursor, **reload the page** → the same tabs reopen, the active tab and cursor positions are restored; a tab whose file was deleted is silently skipped.
+- A binary/too-large file still shows its notice; create/rename/delete still work.
+
+---
+
+## Self-Review
+
+**Spec coverage:** #1 language workers (TS/JS/JSON/CSS completions+hover, semantic diagnostics suppressed, file-URI models disposed on close), #4 settings menu (wrap/minimap/font/theme, global `localStorage`), #5 opt-in autosave (default off, ~1 s debounce, reuses the conflict-guarded `saveActive`), #2 persist/restore tabs+cursor (per-project `localStorage`, skip deleted on restore) — all present in the shared app and mirrored to macOS. #3 (native keep-mounted) is Plan 2.
+
+**Placeholder scan:** the only "paste here" is Task 2 Step 1 — an explicit verbatim-copy with a diff check (Step 3) proving byte-identity; the full source is in Task 1.
+
+**Type consistency:** tabs now carry `{path, model, saved, mtime, cursor}`; `cursor` is `{lineNumber, column}` produced by `editor.getPosition()` and consumed by `editor.setPosition`/`revealPositionInCenter` and `persistTabs`. `openFile(path, restoreCursor, silent)` is called bare (`openFile(e.path)`), from create, and from `restoreTabs(path, cursor, true)`. `settings` keys (`wrap/minimap/fontSize/theme/autosave`) match `loadSettings`/`saveSettings`/`applySettings`/`syncSettingsUI` and the `#s-*` inputs.
+
+**Backslash-free:** Task 1 Step 2 asserts it (so Task 2's Swift copy is verbatim); model URIs use `monaco.Uri.file('/'+path)` and `langOf` avoids regex — no backslashes. The diff in Task 2 Step 3 enforces sync.
+
+**Deliberate limits:** semantic diagnostics suppressed (Phase D/LSP does real type-checking); unsaved buffers not persisted across restart (kept live within a session by Plan 2's keep-mounted); settings are global, tab state per-project; no new backend op.
