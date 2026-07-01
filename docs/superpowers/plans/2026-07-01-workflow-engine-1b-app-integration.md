@@ -1004,6 +1004,7 @@ git commit -m "feat(workflow): wire WorkflowManager into the app + Stop-hook rou
 **Deferred wiring called out (no silent caps):**
 - `ParamSet.mcp`, `env`, `budget`, `parallelism`, `worktree`, `timeout` are resolved and persisted in `NodeRun.resolvedParams` but **not** yet mapped to launch flags in `TerminalSessionLauncher` (only `model` + `permissionMode` + prompt are). `mcp`→`--mcp-config` materialization and the rest land with Phase 2's orchestrator. Stated here so it is not mistaken for full coverage.
 - `sessionToRun` entries are not pruned after a run finishes (harmless, bounded by sessions started this launch); pruning can come with multi-run lifecycle in Phase 1C.
+- **A node has no exit from `.running` other than the Stop hook.** A failed launch (`makeNewSessionLaunch` returns nil — no `claude` binary) or a Stop hook that never arrives (e.g. a run started before `settingsPath` is wired) leaves that run stuck with no signal. 1B mitigates by logging the dropped launch (`Diagnostics.log`, `TerminalSessionLauncher.launch`) so it is diagnosable, and installs the built-in workflow in `bootstrap()` after `settingsPath` is set. A proper fix — a launch-failure `EngineEvent` so the engine marks the node `.failed`, plus a run-level cancel — is tracked for Phase 1C/2. (Raised by the final code review.)
 
 **Placeholder scan:** none — every code step is complete; every command has an expected result. Tasks 5 and 6 deliberately add tests with no production change and say so explicitly.
 
