@@ -37,5 +37,22 @@ public enum WorkflowParser {
                 throw WorkflowError.validation("node \(node.id) needs unknown node: \(dep)")
             }
         }
+        // Phase 1A supports only session nodes with auto/manual gates, and every
+        // input binding must resolve to a real "<nodeId>.<declaredOutput>".
+        let outputsByNode = Dictionary(uniqueKeysWithValues: doc.nodes.map { ($0.id, Set($0.outputs.keys)) })
+        for node in doc.nodes {
+            guard node.type == .session else {
+                throw WorkflowError.validation("node \(node.id): node type '\(node.type.rawValue)' is not supported in this version")
+            }
+            guard node.gate != .conditional else {
+                throw WorkflowError.validation("node \(node.id): 'conditional' gate is not supported in this version")
+            }
+            for (inputName, binding) in node.inputs {
+                let parts = binding.from.split(separator: ".", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let outs = outputsByNode[parts[0]], outs.contains(parts[1]) else {
+                    throw WorkflowError.validation("node \(node.id) input '\(inputName)' binds to unknown output: \(binding.from)")
+                }
+            }
+        }
     }
 }

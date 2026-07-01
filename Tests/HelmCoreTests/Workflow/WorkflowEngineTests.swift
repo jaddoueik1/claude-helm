@@ -27,6 +27,21 @@ final class WorkflowEngineTests: XCTestCase {
             ])
     }
 
+    private func diamondDoc() -> WorkflowDocument {
+        WorkflowDocument(
+            name: "diamond",
+            nodes: [
+                NodeDef(id: "root", recipe: Recipe(promptTemplate: "root"),
+                        outputs: ["r": "root.md"]),
+                NodeDef(id: "a", needs: ["root"], recipe: Recipe(promptTemplate: "a"),
+                        outputs: ["a": "a.md"]),
+                NodeDef(id: "b", needs: ["root"], recipe: Recipe(promptTemplate: "b"),
+                        outputs: ["b": "b.md"]),
+                NodeDef(id: "join", needs: ["a", "b"], recipe: Recipe(promptTemplate: "join"),
+                        outputs: ["j": "join.md"]),
+            ])
+    }
+
     /// Drive every launch effect to completion automatically (auto-gates only).
     private func drain(_ engine: WorkflowEngine, _ launcher: FakeSessionLauncher,
                        initial: [EngineEffect]) -> [EngineEffect] {
@@ -94,9 +109,62 @@ final class WorkflowEngineTests: XCTestCase {
             inputs: ["feature": "x"])
 
         let terminal = drain(engine, launcher, initial: engine.start())
-        XCTAssertEqual(terminal.first, .nodeFailed(nodeID: "spec", reason:
-            terminal.first.flatMap { if case .nodeFailed(_, let r) = $0 { r } else { nil } } ?? ""))
+        guard case .nodeFailed(let nodeID, let reason)? = terminal.first else {
+            return XCTFail("expected nodeFailed, got \(String(describing: terminal.first))")
+        }
+        XCTAssertEqual(nodeID, "spec")
+        XCTAssertTrue(reason.contains("no file matched"), "reason was: \(reason)")
+        XCTAssertEqual(engine.run.status, .failed)
+        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .failed)
+        XCTAssertNotNil(engine.run.nodeRun(id: "spec")?.error)
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
+    }
+
+    func testParallelFanOutRunsBothBranchesAndJoins() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["root": ["root.md"], "a": ["a.md"], "b": ["b.md"], "join": ["join.md"]]
+        let engine = WorkflowEngine(document: diamondDoc(), runID: UUID(),
+                                    projectRoot: root, inputs: [:])
+        let first = engine.start()
+        XCTAssertEqual(first.count, 1)   // only root is runnable
+        let rootLaunch = first.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        launcher.record(rootLaunch)
+        let afterRoot = engine.handle(.sessionStopped(sessionID: rootLaunch.sessionID))
+        let launched = afterRoot.compactMap { if case .launch(let l) = $0 { l } else { nil } }
+        XCTAssertEqual(Set(launched.map(\.nodeID)), ["a", "b"])   // both branches fan out
+        let terminal = drain(engine, launcher, initial: afterRoot)
+        XCTAssertEqual(terminal, [.finished(success: true)])
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "join" })
+    }
+
+    func testGateRejectedFailsRun() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
+        let engine = WorkflowEngine(document: doc(specGate: .manual), runID: UUID(),
+                                    projectRoot: root, inputs: ["feature": "x"])
+        let effects = engine.start()
+        let specLaunch = effects.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        launcher.record(specLaunch)
+        _ = engine.handle(.sessionStopped(sessionID: specLaunch.sessionID))   // -> awaitGate
+        let out = engine.handle(.gateRejected(nodeID: "spec"))
+        XCTAssertEqual(out, [.nodeFailed(nodeID: "spec", reason: "gate rejected")])
         XCTAssertEqual(engine.run.status, .failed)
         XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
+    }
+
+    func testDuplicateSessionStoppedIsIgnoredAfterGateApproval() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
+        let engine = WorkflowEngine(document: doc(specGate: .manual), runID: UUID(),
+                                    projectRoot: root, inputs: ["feature": "x"])
+        let effects = engine.start()
+        let specLaunch = effects.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        launcher.record(specLaunch)
+        _ = engine.handle(.sessionStopped(sessionID: specLaunch.sessionID))   // -> awaitGate
+        _ = engine.handle(.gateApproved(nodeID: "spec"))                      // spec succeeded, plan launched
+        // A second stop for spec's already-finished session must be a no-op.
+        let dup = engine.handle(.sessionStopped(sessionID: specLaunch.sessionID))
+        XCTAssertTrue(dup.isEmpty)
+        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .succeeded)
     }
 }

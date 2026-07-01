@@ -9,7 +9,7 @@ public final class WorkflowEngine {
     private let resolver = ParamResolver()
     private let artifacts: ArtifactStore
     private var sessionToNode: [String: String] = [:]
-    private var nextSessionID: () -> String
+    private let nextSessionID: () -> String
 
     public init(document: WorkflowDocument, runID: UUID, projectRoot: URL,
                 inputs: [String: String],
@@ -34,12 +34,18 @@ public final class WorkflowEngine {
         switch event {
         case .sessionStopped(let sessionID):
             guard let nodeID = sessionToNode[sessionID] else { return [] }
+            // Ignore duplicate / out-of-order stop events for a node that is no
+            // longer running (real Stop hooks can fire more than once).
+            guard run.nodeRun(id: nodeID)?.status == .running else { return [] }
+            sessionToNode[sessionID] = nil
             return complete(nodeID: nodeID)
         case .gateApproved(let nodeID):
+            guard run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
             run.update(nodeID) { $0.status = .succeeded; $0.endedAt = Date() }
             run.status = .running
             return advance()
         case .gateRejected(let nodeID):
+            guard run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
             run.update(nodeID) { $0.status = .failed; $0.error = "gate rejected"; $0.endedAt = Date() }
             run.status = .failed
             return [.nodeFailed(nodeID: nodeID, reason: "gate rejected")]

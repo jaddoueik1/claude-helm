@@ -66,4 +66,41 @@ final class WorkflowParserTests: XCTestCase {
     func testMissingNameThrows() {
         XCTAssertThrowsError(try WorkflowParser.parse(yaml: "nodes: []"))
     }
+
+    func testInputBindingToUnknownOutputThrows() {
+        let bad = """
+        name: w
+        nodes:
+          - id: a
+            recipe: { prompt: "a" }
+            outputs: { spec: "*.md" }
+          - id: b
+            needs: [a]
+            recipe: { prompt: "b {{spec}}" }
+            inputs: { spec: { from: a.wrongname } }
+        """
+        XCTAssertThrowsError(try WorkflowParser.parse(yaml: bad))
+    }
+
+    func testUnsupportedNodeTypeThrows() {
+        let bad = """
+        name: w
+        nodes:
+          - id: a
+            type: orchestrator
+            recipe: { prompt: "a" }
+        """
+        XCTAssertThrowsError(try WorkflowParser.parse(yaml: bad))
+    }
+
+    func testConditionalGateThrows() {
+        let bad = """
+        name: w
+        nodes:
+          - id: a
+            recipe: { prompt: "a" }
+            gate: conditional
+        """
+        XCTAssertThrowsError(try WorkflowParser.parse(yaml: bad))
+    }
 }
