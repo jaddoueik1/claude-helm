@@ -741,7 +741,7 @@ final class StubSessionLauncher: SessionLauncher {
             project: project,
             prompt: nodeLaunch.prompt,
             model: nodeLaunch.params.model,
-            permissionMode: nodeLaunch.params.permissionMode ?? .default,
+            permissionMode: nodeLaunch.params.permissionMode?.sessionMode ?? .default,
             sessionID: nodeLaunch.sessionID
         ) else { return }
 
@@ -894,7 +894,7 @@ final class TerminalSessionLauncher: SessionLauncher {
             project: project,
             prompt: nodeLaunch.prompt,
             model: nodeLaunch.params.model,
-            permissionMode: nodeLaunch.params.permissionMode ?? .default,
+            permissionMode: nodeLaunch.params.permissionMode?.sessionMode ?? .default,
             sessionID: nodeLaunch.sessionID
         ) else { return }
         sessions.register(launch: launch, title: "workflow: \(nodeLaunch.nodeID)", isResume: false)
