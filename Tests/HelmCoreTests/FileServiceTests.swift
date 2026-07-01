@@ -217,4 +217,13 @@ final class FileServiceTests: XCTestCase {
         let bad = await FileService.delete(root: root, rel: "/etc/passwd")
         XCTAssertFalse(bad.ok)
     }
+
+    func testFormatRefusesOversizeContent() async throws {
+        let root = try tmpRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let big = String(repeating: "a", count: FileService.maxFileBytes + 1)
+        let r = await FileService.format(root: root, rel: "a.rs", content: big)
+        XCTAssertFalse(r.ok)
+        XCTAssertTrue(r.stderr.contains("too large"), r.stderr)
+    }
 }

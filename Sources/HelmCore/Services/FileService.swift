@@ -364,6 +364,7 @@ public enum FileService {
             guard let joined = resolveInRoot(root: root, rel: rel), canonicalContained(root: root, joined: joined) else {
                 return FileFormatResult(ok: false, stderr: "path escapes project root")
             }
+            if content.utf8.count > maxFileBytes { return FileFormatResult(ok: false, stderr: "file too large to format") }
             let ext = extOf(rel)
             guard let argv = formatterArgv(ext: ext, abs: joined) else {
                 return FileFormatResult(ok: false, stderr: "no formatter for .\(ext)")
