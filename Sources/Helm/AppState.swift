@@ -26,6 +26,7 @@ final class AppState {
         case session = "Session"
         case diffs = "Source Control"
         case history = "History"
+        case superpowers = "Superpowers"
         case editor = "Editor"
         var id: String { rawValue }
         var symbol: String {
@@ -33,6 +34,7 @@ final class AppState {
             case .session: return "rectangle.split.2x1"
             case .diffs: return "arrow.triangle.branch"
             case .history: return "clock.arrow.circlepath"
+            case .superpowers: return "sparkles"
             case .editor: return "pencil.and.outline"
             }
         }
