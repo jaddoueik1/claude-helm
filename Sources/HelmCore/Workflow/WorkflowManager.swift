@@ -67,8 +67,12 @@ public final class WorkflowManager {
     public func document(for runID: UUID) -> WorkflowDocument? { documents[runID] }
 
     /// Runs whose run dir lives under `projectPath` (the per-project tab's list).
+    /// Anchors on the `.helm/runs/` segment so a sibling project whose path is a
+    /// string prefix (e.g. `proj` vs `proj-v2`) doesn't leak in.
     public func runs(inProject projectPath: String) -> [WorkflowRun] {
-        runs.filter { $0.runDir.hasPrefix(projectPath) }
+        let base = projectPath.hasSuffix("/") ? String(projectPath.dropLast()) : projectPath
+        let prefix = base + "/.helm/runs/"
+        return runs.filter { $0.runDir.hasPrefix(prefix) }
     }
 
     /// Cancel a running/paused run: mark it `.cancelled`, stop advancing it (later

@@ -139,12 +139,16 @@ final class WorkflowManagerTests: XCTestCase {
     }
 
     func testRunsInProjectFiltersByRoot() {
-        let other = root.appendingPathComponent("other")
-        try? FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        // A sibling project whose path is a string prefix of root — the classic
+        // hasPrefix trap (e.g. "proj" vs "proj-v2"). It must NOT leak into root's list.
+        let sibling = root.deletingLastPathComponent()
+            .appendingPathComponent(root.lastPathComponent + "-v2")
+        try? FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sibling) }
         let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
         let a = manager.startRun(document: doc(), projectRoot: root, inputs: [:])
-        let b = manager.startRun(document: doc(), projectRoot: other, inputs: [:])
-        XCTAssertEqual(manager.runs(inProject: root.path).map(\.id).contains(a), true)
-        XCTAssertEqual(manager.runs(inProject: other.path).map(\.id), [b])
+        let sib = manager.startRun(document: doc(), projectRoot: sibling, inputs: [:])
+        XCTAssertEqual(manager.runs(inProject: root.path).map(\.id), [a])       // sibling excluded
+        XCTAssertEqual(manager.runs(inProject: sibling.path).map(\.id), [sib])
     }
 }
