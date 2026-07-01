@@ -19,14 +19,17 @@ public struct NodeRun: Codable, Sendable, Equatable {
     public var startedAt: Date?
     public var endedAt: Date?
     public var error: String?
+    public var completionToken: String?
 
     public init(nodeID: String, status: NodeRunStatus = .pending,
                 resolvedParams: ParamSet = ParamSet(), sessionIDs: [String] = [],
                 artifacts: [String: String] = [:], attempts: Int = 0,
-                startedAt: Date? = nil, endedAt: Date? = nil, error: String? = nil) {
+                startedAt: Date? = nil, endedAt: Date? = nil, error: String? = nil,
+                completionToken: String? = nil) {
         self.nodeID = nodeID; self.status = status; self.resolvedParams = resolvedParams
         self.sessionIDs = sessionIDs; self.artifacts = artifacts; self.attempts = attempts
         self.startedAt = startedAt; self.endedAt = endedAt; self.error = error
+        self.completionToken = completionToken
     }
 }
 

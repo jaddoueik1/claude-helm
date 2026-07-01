@@ -25,6 +25,23 @@ public struct ArtifactStore {
         return result
     }
 
+    /// Like ``resolveOutputs`` but never throws: returns only the outputs that
+    /// currently have a match. Used once a step is confirmed complete by its sentinel,
+    /// where a missing declared output is not fatal — just an unbound artifact.
+    public func resolveAvailableOutputs(_ outputs: [String: String], since: Date) -> [String: String] {
+        var result: [String: String] = [:]
+        for (name, glob) in outputs {
+            let newest = filesMatching(glob: glob)
+                .compactMap { url -> (URL, Date)? in
+                    guard let d = modificationDate(url), d >= since.addingTimeInterval(-0.001) else { return nil }
+                    return (url, d)
+                }
+                .sorted { $0.1 > $1.1 }.first?.0
+            if let newest { result[name] = newest.path }
+        }
+        return result
+    }
+
     private func filesMatching(glob: String) -> [URL] {
         // Only the last path component may contain a `*` wildcard (sufficient for
         // the spec's `dir/dir/*-suffix.md` patterns).

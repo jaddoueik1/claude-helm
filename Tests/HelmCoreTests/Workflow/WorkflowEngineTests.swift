@@ -52,7 +52,7 @@ final class WorkflowEngineTests: XCTestCase {
             switch effect {
             case .launch(let l):
                 launcher.record(l)
-                queue.append(contentsOf: engine.handle(.sessionStopped(sessionID: l.sessionID)))
+                queue.append(contentsOf: engine.handle(.sessionCompleted(sessionID: l.sessionID)))
             case .finished, .nodeFailed, .awaitGate:
                 terminal.append(effect)
             }
@@ -90,7 +90,7 @@ final class WorkflowEngineTests: XCTestCase {
         var effects = engine.start()
         let specLaunch = effects.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
         launcher.record(specLaunch)
-        effects = engine.handle(.sessionStopped(sessionID: specLaunch.sessionID))
+        effects = engine.handle(.sessionCompleted(sessionID: specLaunch.sessionID))
         XCTAssertEqual(effects, [.awaitGate(nodeID: "spec")])
         XCTAssertEqual(engine.run.status, .paused)
         XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
@@ -101,23 +101,28 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertTrue(launcher.launches.contains { $0.nodeID == "plan" })
     }
 
-    func testMissingOutputFailsRunUnderHaltPolicy() {
+    func testCompletionBindsAvailableOutputsAndDoesNotFailOnMissing() {
         let launcher = FakeSessionLauncher(projectRoot: root)
-        launcher.artifactsToWrite = [:]   // spec writes nothing -> output contract fails
-        let engine = WorkflowEngine(
-            document: doc(specGate: .auto), runID: UUID(), projectRoot: root,
-            inputs: ["feature": "x"])
+        launcher.artifactsToWrite = [:]   // spec produces no file this run
+        let engine = WorkflowEngine(document: doc(specGate: .auto), runID: UUID(),
+                                    projectRoot: root, inputs: ["feature": "x"])
+        let start = engine.start()
+        let specLaunch = start.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        launcher.record(specLaunch)
+        // Host confirmed the sentinel -> the step ends and succeeds even with no output file.
+        let after = engine.handle(.sessionCompleted(sessionID: specLaunch.sessionID))
+        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .succeeded)
+        XCTAssertTrue(after.contains { if case .launch(let l) = $0 { l.nodeID == "plan" } else { false } })
+    }
 
-        let terminal = drain(engine, launcher, initial: engine.start())
-        guard case .nodeFailed(let nodeID, let reason)? = terminal.first else {
-            return XCTFail("expected nodeFailed, got \(String(describing: terminal.first))")
-        }
-        XCTAssertEqual(nodeID, "spec")
-        XCTAssertTrue(reason.contains("no file matched"), "reason was: \(reason)")
-        XCTAssertEqual(engine.run.status, .failed)
-        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .failed)
-        XCTAssertNotNil(engine.run.nodeRun(id: "spec")?.error)
-        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
+    func testLaunchPromptCarriesCompletionSentinel() {
+        let engine = WorkflowEngine(document: doc(specGate: .auto), runID: UUID(),
+                                    projectRoot: root, inputs: ["feature": "x"],
+                                    completionTokenFactory: { "TOKEN-123" })
+        let specLaunch = engine.start().compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        XCTAssertEqual(specLaunch.completionToken, "TOKEN-123")
+        XCTAssertTrue(specLaunch.prompt.contains("Task completed, uuid: TOKEN-123"))
+        XCTAssertEqual(engine.run.nodeRun(id: "spec")?.completionToken, "TOKEN-123")
     }
 
     func testParallelFanOutRunsBothBranchesAndJoins() {
@@ -129,7 +134,7 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertEqual(first.count, 1)   // only root is runnable
         let rootLaunch = first.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
         launcher.record(rootLaunch)
-        let afterRoot = engine.handle(.sessionStopped(sessionID: rootLaunch.sessionID))
+        let afterRoot = engine.handle(.sessionCompleted(sessionID: rootLaunch.sessionID))
         let launched = afterRoot.compactMap { if case .launch(let l) = $0 { l } else { nil } }
         XCTAssertEqual(Set(launched.map(\.nodeID)), ["a", "b"])   // both branches fan out
         let terminal = drain(engine, launcher, initial: afterRoot)
@@ -145,7 +150,7 @@ final class WorkflowEngineTests: XCTestCase {
         let effects = engine.start()
         let specLaunch = effects.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
         launcher.record(specLaunch)
-        _ = engine.handle(.sessionStopped(sessionID: specLaunch.sessionID))   // -> awaitGate
+        _ = engine.handle(.sessionCompleted(sessionID: specLaunch.sessionID))   // -> awaitGate
         let out = engine.handle(.gateRejected(nodeID: "spec"))
         XCTAssertEqual(out, [.nodeFailed(nodeID: "spec", reason: "gate rejected")])
         XCTAssertEqual(engine.run.status, .failed)
@@ -160,10 +165,10 @@ final class WorkflowEngineTests: XCTestCase {
         let effects = engine.start()
         let specLaunch = effects.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
         launcher.record(specLaunch)
-        _ = engine.handle(.sessionStopped(sessionID: specLaunch.sessionID))   // -> awaitGate
+        _ = engine.handle(.sessionCompleted(sessionID: specLaunch.sessionID))   // -> awaitGate
         _ = engine.handle(.gateApproved(nodeID: "spec"))                      // spec succeeded, plan launched
         // A second stop for spec's already-finished session must be a no-op.
-        let dup = engine.handle(.sessionStopped(sessionID: specLaunch.sessionID))
+        let dup = engine.handle(.sessionCompleted(sessionID: specLaunch.sessionID))
         XCTAssertTrue(dup.isEmpty)
         XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .succeeded)
     }

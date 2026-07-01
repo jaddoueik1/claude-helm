@@ -10,14 +10,17 @@ public final class WorkflowEngine {
     private let artifacts: ArtifactStore
     private var sessionToNode: [String: String] = [:]
     private let nextSessionID: () -> String
+    private let completionToken: () -> String
 
     public init(document: WorkflowDocument, runID: UUID, projectRoot: URL,
                 inputs: [String: String],
-                sessionIDFactory: @escaping () -> String = { UUID().uuidString }) {
+                sessionIDFactory: @escaping () -> String = { UUID().uuidString },
+                completionTokenFactory: @escaping () -> String = { UUID().uuidString }) {
         self.document = document
         self.projectRoot = projectRoot
         self.artifacts = ArtifactStore(projectRoot: projectRoot)
         self.nextSessionID = sessionIDFactory
+        self.completionToken = completionTokenFactory
         var run = WorkflowRun(
             id: runID, workflowName: document.name, workflowVersion: document.version,
             runDir: projectRoot.appendingPathComponent(".helm/runs/\(runID.uuidString)").path,
@@ -32,13 +35,13 @@ public final class WorkflowEngine {
 
     public func handle(_ event: EngineEvent) -> [EngineEffect] {
         switch event {
-        case .sessionStopped(let sessionID):
+        case .sessionCompleted(let sessionID):
             guard let nodeID = sessionToNode[sessionID] else { return [] }
-            // Ignore duplicate / out-of-order stop events for a node that is no
-            // longer running (real Stop hooks can fire more than once).
+            // Ignore completions for a node no longer running (gate-approved, cancelled,
+            // or a duplicate confirmation).
             guard run.nodeRun(id: nodeID)?.status == .running else { return [] }
             sessionToNode[sessionID] = nil
-            return complete(nodeID: nodeID)
+            return onCompleted(nodeID: nodeID)
         case .gateApproved(let nodeID):
             guard run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
             run.update(nodeID) { $0.status = .succeeded; $0.endedAt = Date() }
@@ -54,15 +57,13 @@ public final class WorkflowEngine {
 
     // MARK: - Completion
 
-    private func complete(nodeID: String) -> [EngineEffect] {
+    /// The host confirmed the node's completion sentinel appeared in its transcript.
+    /// Bind whatever declared outputs exist (best-effort — a missing output is no longer
+    /// a failure now that the sentinel, not the file, marks the end), then gate/advance.
+    private func onCompleted(nodeID: String) -> [EngineEffect] {
         guard let def = node(nodeID) else { return [] }
         let started = run.nodeRun(id: nodeID)?.startedAt ?? run.startedAt
-        do {
-            let resolved = try artifacts.resolveOutputs(def.outputs, since: started)
-            run.update(nodeID) { $0.artifacts = resolved }
-        } catch {
-            return fail(nodeID: nodeID, reason: "\(error)")
-        }
+        run.update(nodeID) { $0.artifacts = artifacts.resolveAvailableOutputs(def.outputs, since: started) }
         if def.gate == .manual {
             run.update(nodeID) { $0.status = .awaitingGate }
             run.status = .paused
@@ -70,12 +71,6 @@ public final class WorkflowEngine {
         }
         run.update(nodeID) { $0.status = .succeeded; $0.endedAt = Date() }
         return advance()
-    }
-
-    private func fail(nodeID: String, reason: String) -> [EngineEffect] {
-        run.update(nodeID) { $0.status = .failed; $0.error = reason; $0.endedAt = Date() }
-        run.status = .failed   // Phase 1A supports onFailure: halt; skip/retry land with the orchestrator.
-        return [.nodeFailed(nodeID: nodeID, reason: reason)]
     }
 
     // MARK: - Advancing
@@ -104,16 +99,19 @@ public final class WorkflowEngine {
         let sessionID = nextSessionID()
         sessionToNode[sessionID] = def.id
         let resolved = resolver.resolve(layers: [def.params, document.defaults])
-        let prompt = buildPrompt(for: def)
+        let token = completionToken()
+        let prompt = buildPrompt(for: def, completionToken: token)
         run.update(def.id) {
             $0.status = .running; $0.startedAt = Date()
             $0.sessionIDs.append(sessionID); $0.resolvedParams = resolved; $0.attempts += 1
+            $0.completionToken = token
         }
         return .launch(NodeLaunch(nodeID: def.id, sessionID: sessionID, prompt: prompt,
-                                  params: resolved, workingDirectory: projectRoot.path))
+                                  params: resolved, workingDirectory: projectRoot.path,
+                                  completionToken: token))
     }
 
-    private func buildPrompt(for def: NodeDef) -> String {
+    private func buildPrompt(for def: NodeDef, completionToken: String) -> String {
         var vars = run.inputs
         for (inputName, binding) in def.inputs {
             // binding.from is "<nodeId>.<outputName>"
@@ -125,6 +123,8 @@ public final class WorkflowEngine {
         var prompt = def.recipe.promptTemplate ?? ""
         for (key, value) in vars { prompt = prompt.replacingOccurrences(of: "{{\(key)}}", with: value) }
         if let skill = def.recipe.skill { prompt = "Use the \(skill) skill.\n\n" + prompt }
+        prompt += "\n\nWhen this task is fully complete, end your final message with " +
+                  "exactly this line and nothing after it:\nTask completed, uuid: \(completionToken)"
         return prompt
     }
 

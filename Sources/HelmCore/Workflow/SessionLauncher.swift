@@ -8,11 +8,13 @@ public struct NodeLaunch: Sendable, Equatable {
     public var prompt: String
     public var params: ParamSet           // fully resolved
     public var workingDirectory: String
+    public var completionToken: String
 
     public init(nodeID: String, sessionID: String, prompt: String,
-                params: ParamSet, workingDirectory: String) {
+                params: ParamSet, workingDirectory: String, completionToken: String) {
         self.nodeID = nodeID; self.sessionID = sessionID; self.prompt = prompt
         self.params = params; self.workingDirectory = workingDirectory
+        self.completionToken = completionToken
     }
 }
 
@@ -26,7 +28,7 @@ public enum EngineEffect: Sendable, Equatable {
 
 /// Events the host feeds back into the engine.
 public enum EngineEvent: Sendable, Equatable {
-    case sessionStopped(sessionID: String)
+    case sessionCompleted(sessionID: String)
     case gateApproved(nodeID: String)
     case gateRejected(nodeID: String)
 }
