@@ -78,10 +78,11 @@ public final class SessionManager {
         prompt: String? = nil,
         model: String? = nil,
         permissionMode: PermissionMode = .default,
-        mcpConfigPath: String? = nil
+        mcpConfigPath: String? = nil,
+        sessionID: String? = nil
     ) -> SessionLaunch? {
         guard let claude = environment.claudePath else { return nil }
-        let sessionID = UUID().uuidString.lowercased()
+        let sessionID = sessionID ?? UUID().uuidString.lowercased()
         var args = ["--session-id", sessionID]
         if let settingsPath { args.append(contentsOf: ["--settings", settingsPath]) }
         if let mcpConfigPath { args.append(contentsOf: ["--mcp-config", mcpConfigPath]) }
