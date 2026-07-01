@@ -29,6 +29,24 @@ public final class WorkflowEngine {
         self.run = run
     }
 
+    /// Rebuild an engine for a persisted, still-in-flight `run` after an app relaunch.
+    /// Adopts the persisted state verbatim (does not re-`start()`) and restores the
+    /// session→node map for nodes still running, so a Stop hook that arrives post-relaunch
+    /// resolves to the right node and advances the run.
+    public init(resuming run: WorkflowRun, document: WorkflowDocument, projectRoot: URL,
+                sessionIDFactory: @escaping () -> String = { UUID().uuidString },
+                completionTokenFactory: @escaping () -> String = { UUID().uuidString }) {
+        self.document = document
+        self.projectRoot = projectRoot
+        self.artifacts = ArtifactStore(projectRoot: projectRoot)
+        self.nextSessionID = sessionIDFactory
+        self.completionToken = completionTokenFactory
+        self.run = run
+        for nodeRun in run.nodeRuns where nodeRun.status == .running {
+            if let sessionID = nodeRun.sessionIDs.last { sessionToNode[sessionID] = nodeRun.nodeID }
+        }
+    }
+
     // MARK: - Public loop
 
     public func start() -> [EngineEffect] { advance() }

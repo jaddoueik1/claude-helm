@@ -140,6 +140,11 @@ final class AppState {
     func bootstrap() async {
         if remoteServer == nil { remoteServer = RemoteServer(app: self) }
         HookBridge.install(token: remoteServer!.token, port: remoteServer!.port)
+        // The local hook listener is load-bearing for workflow completion (Claude's Stop
+        // hook POSTs to /internal/attention here), so it must run even when phone/remote
+        // access is off. The remote toggle now governs only EXTERNAL exposure (ngrok),
+        // started via enableRemote().
+        remoteServer?.start()
         sessions.settingsPath = HookBridge.settingsURL.path
         // Install built-in workflows once the support dir is being set up at launch.
         WorkflowInstaller(globalDir: WorkflowScopes.supportDir()
@@ -155,6 +160,7 @@ final class AppState {
         loadKGStatuses()
         loadPush()
         refreshAllDashboard()
+        rehydrateWorkflowRuns()
         if UserDefaults.standard.bool(forKey: "helm.remote.enabled") { enableRemote() }
     }
 
@@ -170,7 +176,8 @@ final class AppState {
 
     func disableRemote() {
         ngrok.stop()
-        remoteServer?.stop()
+        // Keep the local server running — it serves Claude hook events (workflow
+        // completion). Only external exposure (ngrok) is torn down here.
         remoteRunning = false
         remoteURLs = []
         ngrokURL = nil
@@ -602,16 +609,44 @@ final class AppState {
 
     /// Resolve a workflow by name across scopes, parse it, and start a run in `project`.
     func startWorkflow(named name: String, project: Project, inputs: [String: String]) {
-        let spaceID = workspace.spaces.first { $0.projects.contains { $0.id == project.id } }?.id
+        guard let document = resolveWorkflowDocument(named: name, projectPath: project.path) else { return }
+        workflows.startRun(document: document,
+                           projectRoot: URL(fileURLWithPath: project.path), inputs: inputs)
+    }
+
+    /// Resolve + parse a workflow definition by name for a project (project › space › global).
+    private func resolveWorkflowDocument(named name: String, projectPath: String) -> WorkflowDocument? {
+        let spaceID = workspace.spaces.first { $0.projects.contains { $0.path == projectPath } }?.id
         let scopes = WorkflowScopes(supportDir: WorkflowScopes.supportDir(),
-                                    spaceID: spaceID, projectPath: project.path)
+                                    spaceID: spaceID, projectPath: projectPath)
         let resolver = WorkflowResolver(globalDir: scopes.globalDir,
                                         spaceDir: scopes.spaceDir, projectDir: scopes.projectDir)
         guard let location = resolver.locate(name: name),
-              let yaml = try? String(contentsOf: location.url, encoding: .utf8),
-              let document = try? WorkflowParser.parse(yaml: yaml) else { return }
-        workflows.startRun(document: document,
-                           projectRoot: URL(fileURLWithPath: project.path), inputs: inputs)
+              let yaml = try? String(contentsOf: location.url, encoding: .utf8) else { return nil }
+        return try? WorkflowParser.parse(yaml: yaml)
+    }
+
+    /// After a relaunch, re-register in-flight runs persisted under known projects so a Stop
+    /// hook that arrives (or arrived) post-relaunch resumes completing them. `engines`/
+    /// `sessionInfo` are in-memory only, so an in-flight run started before a rebuild would
+    /// otherwise be stranded in `.running` forever. Runs whose workflow file can no longer be
+    /// resolved are skipped.
+    private func rehydrateWorkflowRuns() {
+        for project in workspace.spaces.flatMap(\.projects) {
+            let runsDir = URL(fileURLWithPath: project.path)
+                .appendingPathComponent(".helm/runs", isDirectory: true)
+            guard let dirs = try? FileManager.default.contentsOfDirectory(
+                at: runsDir, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
+            for dir in dirs {
+                guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                      let run = try? RunStore(runDir: dir).load(),
+                      run.status == .running || run.status == .paused,
+                      let document = resolveWorkflowDocument(named: run.workflowName,
+                                                             projectPath: project.path)
+                else { continue }
+                workflows.rehydrate(run: run, document: document)
+            }
+        }
     }
 
     /// Workflows available to launch from a project's tab: project › space › global.

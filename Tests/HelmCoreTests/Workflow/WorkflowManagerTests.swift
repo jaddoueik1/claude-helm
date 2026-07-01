@@ -130,6 +130,59 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertTrue(launcher.launches.contains { $0.nodeID == "plan" })
     }
 
+    /// After an app relaunch the manager starts empty (engines + sessionInfo were
+    /// in-memory only). Rehydrating a persisted, still-running run must restore its
+    /// session→node mapping so the Stop hook that arrives *after* the relaunch advances
+    /// it — without this, an in-flight run started before a rebuild could never complete.
+    func testRehydratedRunCompletesOnStopAfterRelaunch() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
+        let probe = FakeCompletionProbe()
+        let manager = WorkflowManager(launcher: launcher, probe: probe)   // fresh, as after relaunch
+
+        let runID = UUID()
+        let runDir = root.appendingPathComponent(".helm/runs/\(runID.uuidString)").path
+        let specSession = "sess-spec-relaunch"
+        let persisted = WorkflowRun(
+            id: runID, workflowName: "new-feature", workflowVersion: 1, runDir: runDir,
+            inputs: ["feature": "x"], status: .running,
+            nodeRuns: [
+                NodeRun(nodeID: "spec", status: .running, sessionIDs: [specSession],
+                        attempts: 1, startedAt: Date(), completionToken: "TOKEN-1"),
+                NodeRun(nodeID: "plan", status: .pending),
+            ])
+
+        manager.rehydrate(run: persisted, document: doc())
+
+        // Restored + visible, but NOT relaunched (the session is already live).
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .running)
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "spec" })
+        XCTAssertEqual(manager.run(id: runID)?.id, runID)
+
+        // The post-relaunch Stop (sentinel present) now advances the run.
+        probe.completed.insert(specSession)
+        manager.sessionStopped(sessionID: specSession)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .succeeded)
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "plan" })
+
+        // Idempotent: re-rehydrating an already-loaded run neither duplicates nor resurrects.
+        manager.rehydrate(run: persisted, document: doc())
+        XCTAssertEqual(manager.runs(inProject: root.path).filter { $0.id == runID }.count, 1)
+    }
+
+    /// A terminal run on disk must not be revived by rehydration.
+    func testRehydrateIgnoresTerminalRuns() {
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let runID = UUID()
+        let persisted = WorkflowRun(
+            id: runID, workflowName: "new-feature", workflowVersion: 1,
+            runDir: root.appendingPathComponent(".helm/runs/\(runID.uuidString)").path,
+            inputs: [:], status: .cancelled,
+            nodeRuns: [NodeRun(nodeID: "spec", status: .running, sessionIDs: ["s1"])])
+        manager.rehydrate(run: persisted, document: doc())
+        XCTAssertNil(manager.run(id: runID))
+    }
+
     func testDocumentIsRetainedPerRun() {
         let launcher = FakeSessionLauncher(projectRoot: root)
         let manager = WorkflowManager(launcher: launcher)

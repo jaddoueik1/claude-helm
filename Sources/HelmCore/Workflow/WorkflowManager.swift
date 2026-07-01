@@ -47,6 +47,36 @@ public final class WorkflowManager {
         return runID
     }
 
+    /// Re-register a persisted, non-terminal run after an app relaunch so its Stop hooks
+    /// resume advancing it. `engines`/`sessionInfo` live only in memory, so without this a
+    /// run whose session outlives (or completes across) a relaunch could never finish.
+    /// No-op for terminal runs or one already loaded this launch.
+    public func rehydrate(run: WorkflowRun, document: WorkflowDocument) {
+        guard run.status == .running || run.status == .paused else { return }
+        guard !runs.contains(where: { $0.id == run.id }) else { return }
+        let projectRoot = Self.projectRoot(forRunDir: run.runDir)
+        let engine = WorkflowEngine(resuming: run, document: document, projectRoot: projectRoot,
+                                    sessionIDFactory: sessionIDFactory)
+        engines[run.id] = engine
+        documents[run.id] = document
+        stores[run.id] = RunStore(runDir: URL(fileURLWithPath: run.runDir))
+        runs.append(run)
+        for nodeRun in run.nodeRuns where nodeRun.status == .running {
+            guard let sessionID = nodeRun.sessionIDs.last else { continue }
+            sessionInfo[sessionID] = SessionInfo(runID: run.id, token: nodeRun.completionToken ?? "",
+                                                 projectRoot: projectRoot)
+        }
+        onRunChanged?(run)
+    }
+
+    /// `<projectRoot>/.helm/runs/<runID>` → `<projectRoot>`.
+    static func projectRoot(forRunDir runDir: String) -> URL {
+        URL(fileURLWithPath: runDir)         // …/.helm/runs/<id>
+            .deletingLastPathComponent()     // …/.helm/runs
+            .deletingLastPathComponent()     // …/.helm
+            .deletingLastPathComponent()     // <projectRoot>
+    }
+
     // MARK: - Events from the host
 
     /// The Stop hook fired for `sessionID`. A Stop fires every turn, so advance the run
