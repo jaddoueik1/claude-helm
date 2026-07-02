@@ -76,6 +76,7 @@ public final class SessionManager {
     public func makeNewSessionLaunch(
         project: Project,
         prompt: String? = nil,
+        systemPrompt: String? = nil,
         model: String? = nil,
         permissionMode: PermissionMode = .default,
         mcpConfigPath: String? = nil,
@@ -89,6 +90,9 @@ public final class SessionManager {
         if let model, !model.isEmpty { args.append(contentsOf: ["--model", model]) }
         if permissionMode != .default {
             args.append(contentsOf: ["--permission-mode", permissionMode.rawValue])
+        }
+        if let systemPrompt, !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args.append(contentsOf: ["--append-system-prompt", systemPrompt])
         }
         if let prompt, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             args.append(prompt)

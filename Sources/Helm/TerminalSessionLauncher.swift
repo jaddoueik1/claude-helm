@@ -41,6 +41,7 @@ final class TerminalSessionLauncher: @MainActor SessionLauncher {
         guard let launch = sessions.makeNewSessionLaunch(
             project: project,
             prompt: nodeLaunch.prompt,
+            systemPrompt: nodeLaunch.systemPrompt,
             model: nodeLaunch.params.model,
             permissionMode: nodeLaunch.params.permissionMode?.sessionMode ?? .default,
             mcpConfigPath: mcpConfigPath,
