@@ -146,8 +146,8 @@ final class AppState {
     func bootstrap() async {
         if remoteServer == nil { remoteServer = RemoteServer(app: self) }
         HookBridge.install(token: remoteServer!.token, port: remoteServer!.port)
-        // The local hook listener is load-bearing for workflow completion (Claude's Stop
-        // hook POSTs to /internal/attention here), so it must run even when phone/remote
+        // The local listener is load-bearing for workflow completion — the `helm_complete`
+        // MCP tool POSTs to /internal/complete here — so it must run even when phone/remote
         // access is off. The remote toggle now governs only EXTERNAL exposure (ngrok),
         // started via enableRemote().
         remoteServer?.start()

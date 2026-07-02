@@ -44,7 +44,7 @@ public final class WorkflowManager {
         return runID
     }
 
-    /// Re-register a persisted, non-terminal run after an app relaunch so its Stop hooks
+    /// Re-register a persisted, non-terminal run after an app relaunch so its completion calls
     /// resume advancing it. `engines`/`sessionInfo` live only in memory, so without this a
     /// run whose session outlives (or completes across) a relaunch could never finish.
     /// No-op for terminal runs or one already loaded this launch.
@@ -82,6 +82,7 @@ public final class WorkflowManager {
     /// or a duplicate — is a harmless no-op (the engine ignores completions for a node
     /// that is not `.running`).
     public func completeByToken(_ token: String) {
+        guard !token.isEmpty else { return }
         guard let entry = sessionInfo.first(where: { $0.value.token == token }),
               let engine = engines[entry.value.runID] else { return }
         interpret(engine.handle(.sessionCompleted(sessionID: entry.key)), runID: entry.value.runID)
@@ -112,7 +113,7 @@ public final class WorkflowManager {
     }
 
     /// Cancel a running/paused run: mark it `.cancelled`, stop advancing it (later
-    /// Stop events for its sessions become no-ops), and persist. The live session
+    /// completion calls for its sessions become no-ops), and persist. The live session
     /// keeps running; the user can close it from the Session tab.
     public func cancelRun(runID: UUID) {
         guard let idx = runs.firstIndex(where: { $0.id == runID }),
@@ -144,7 +145,7 @@ public final class WorkflowManager {
         guard let engine = engines[runID] else { return }
         let run = engine.run
         if let idx = runs.firstIndex(where: { $0.id == runID }) {
-            guard runs[idx] != run else { return }   // no-op event (e.g. a duplicate Stop hook)
+            guard runs[idx] != run else { return }   // no-op event (e.g. a duplicate completion call)
             runs[idx] = run
         } else {
             runs.append(run)

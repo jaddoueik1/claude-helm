@@ -31,7 +31,7 @@ public final class WorkflowEngine {
 
     /// Rebuild an engine for a persisted, still-in-flight `run` after an app relaunch.
     /// Adopts the persisted state verbatim (does not re-`start()`) and restores the
-    /// session→node map for nodes still running, so a Stop hook that arrives post-relaunch
+    /// session→node map for nodes still running, so a completion call that arrives post-relaunch
     /// resolves to the right node and advances the run.
     public init(resuming run: WorkflowRun, document: WorkflowDocument, projectRoot: URL,
                 sessionIDFactory: @escaping () -> String = { UUID().uuidString },
@@ -75,9 +75,9 @@ public final class WorkflowEngine {
 
     // MARK: - Completion
 
-    /// The host confirmed the node's completion sentinel appeared in its transcript.
+    /// The node's completion signal arrived (the model called the `helm_complete` tool).
     /// Bind whatever declared outputs exist (best-effort — a missing output is no longer
-    /// a failure now that the sentinel, not the file, marks the end), then gate/advance.
+    /// a failure now that the tool call, not the file, marks the end), then gate/advance.
     private func onCompleted(nodeID: String) -> [EngineEffect] {
         guard let def = node(nodeID) else { return [] }
         let started = run.nodeRun(id: nodeID)?.startedAt ?? run.startedAt

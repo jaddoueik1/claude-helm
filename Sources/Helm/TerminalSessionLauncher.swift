@@ -4,7 +4,7 @@ import HelmCore
 /// Maps a `NodeLaunch` to a real Claude session: builds the launch via
 /// `SessionManager` (honoring the engine's session id), registers it, and starts
 /// the PTY through `TerminalController`. The session is a normal, watchable,
-/// take-over-able Helm session; completion flows back via the Stop hook.
+/// take-over-able Helm session; completion flows back when the session calls the `helm_complete` MCP tool.
 @MainActor
 final class TerminalSessionLauncher: @MainActor SessionLauncher {
     private let sessions: SessionManager
@@ -47,7 +47,7 @@ final class TerminalSessionLauncher: @MainActor SessionLauncher {
             sessionID: nodeLaunch.sessionID
         ) else {
             // No usable `claude` binary: the engine already marked this node
-            // `.running`, and the Stop hook is its only exit — so a dropped launch
+            // `.running`, and the completion tool call is its only exit — so a dropped launch
             // would strand the run silently. Surface it. A launch-failure event
             // that lets the engine mark the node `.failed` is a Phase 1C/2 follow-up.
             Diagnostics.log("workflow: dropped launch for node \(nodeLaunch.nodeID) — no claude binary resolved")
