@@ -141,7 +141,7 @@ public final class WorkflowEngine {
         var prompt = def.recipe.promptTemplate ?? ""
         for (key, value) in vars { prompt = prompt.replacingOccurrences(of: "{{\(key)}}", with: value) }
         if let skill = def.recipe.skill { prompt = "Use the \(skill) skill.\n\n" + prompt }
-        prompt += "\n\n" + WorkflowSentinel.instruction(token: completionToken)
+        prompt += "\n\nWhen this task is fully complete, call the `helm_complete` tool to signal completion."
         return prompt
     }
 

@@ -3,9 +3,9 @@ import Observation
 
 /// Drives one or more `WorkflowEngine`s against a real (or fake) `SessionLauncher`,
 /// persists each run to `run.json`, and exposes run state for the UI. Pure of
-/// AppKit — the app injects a concrete launcher and forwards Stop-hook + gate
-/// events. Node completion arrives via ``sessionStopped(sessionID:)`` (the Stop
-/// hook), never process exit.
+/// AppKit — the app injects a concrete launcher and forwards gate events. Node
+/// completion arrives via ``completeByToken(_:)`` (the `helm_complete` MCP tool),
+/// never process exit.
 @MainActor
 @Observable
 public final class WorkflowManager {
@@ -17,7 +17,6 @@ public final class WorkflowManager {
 
     private let launcher: SessionLauncher
     private let sessionIDFactory: () -> String
-    private let probe: CompletionProbe
     private var engines: [UUID: WorkflowEngine] = [:]
     private var stores: [UUID: RunStore] = [:]
     private var documents: [UUID: WorkflowDocument] = [:]
@@ -25,11 +24,9 @@ public final class WorkflowManager {
     private var sessionInfo: [String: SessionInfo] = [:]
 
     public init(launcher: SessionLauncher,
-                sessionIDFactory: @escaping () -> String = { UUID().uuidString.lowercased() },
-                probe: CompletionProbe = TranscriptCompletionProbe()) {
+                sessionIDFactory: @escaping () -> String = { UUID().uuidString.lowercased() }) {
         self.launcher = launcher
         self.sessionIDFactory = sessionIDFactory
-        self.probe = probe
     }
 
     // MARK: - Launch
@@ -78,15 +75,6 @@ public final class WorkflowManager {
     }
 
     // MARK: - Events from the host
-
-    /// The Stop hook fired for `sessionID`. A Stop fires every turn, so advance the run
-    /// only once the model has emitted its completion sentinel into the transcript.
-    public func sessionStopped(sessionID: String) {
-        guard let info = sessionInfo[sessionID], let engine = engines[info.runID] else { return }
-        guard probe.sawCompletion(sessionID: sessionID, token: info.token, projectRoot: info.projectRoot)
-        else { return }   // just a turn boundary — keep waiting
-        interpret(engine.handle(.sessionCompleted(sessionID: sessionID)), runID: info.runID)
-    }
 
     /// The workflow completion MCP tool fired for a node, identified by its unique
     /// completion token (delivered via `POST /internal/complete`). Advance the owning

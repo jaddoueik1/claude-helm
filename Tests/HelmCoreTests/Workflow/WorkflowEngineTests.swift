@@ -115,13 +115,13 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertTrue(after.contains { if case .launch(let l) = $0 { l.nodeID == "plan" } else { false } })
     }
 
-    func testLaunchPromptCarriesCompletionSentinel() {
+    func testLaunchPromptAsksForCompletionTool() {
         let engine = WorkflowEngine(document: doc(specGate: .auto), runID: UUID(),
                                     projectRoot: root, inputs: ["feature": "x"],
                                     completionTokenFactory: { "TOKEN-123" })
         let specLaunch = engine.start().compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
         XCTAssertEqual(specLaunch.completionToken, "TOKEN-123")
-        XCTAssertTrue(specLaunch.prompt.contains("Task completed, uuid: TOKEN-123"))
+        XCTAssertTrue(specLaunch.prompt.contains("call the `helm_complete` tool to signal completion"))
         XCTAssertEqual(engine.run.nodeRun(id: "spec")?.completionToken, "TOKEN-123")
     }
 
