@@ -8,6 +8,7 @@ struct ProjectDetailView: View {
 
     @State private var showNewSession = false
     @State private var editorOpened = false
+    @State private var showEditProject = false
 
     var body: some View {
         @Bindable var app = app
@@ -43,6 +44,11 @@ struct ProjectDetailView: View {
         .sheet(isPresented: $showNewSession) {
             NewSessionSheet(project: project)
         }
+        .sheet(isPresented: $showEditProject) {
+            EditEntitySheet(title: "Edit Project", name: project.name, description: project.description) { name, description in
+                app.workspace.updateProject(id: project.id, name: name, description: description)
+            }
+        }
         .onChange(of: app.detailTab) { _, tab in
             if tab == .diffs { app.refreshGit(project: project) }
         }
@@ -53,7 +59,20 @@ struct ProjectDetailView: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(project.name).font(.title2.bold()).foregroundStyle(Theme.textPrimary)
+                HStack(spacing: 6) {
+                    Text(project.name).font(.title2.bold()).foregroundStyle(Theme.textPrimary)
+                    Button { showEditProject = true } label: {
+                        Image(systemName: "pencil")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.textTertiary)
+                    .help("Edit project")
+                }
+                if let description = project.description, !description.isEmpty {
+                    Text(description)
+                        .font(.callout).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text(project.path)
                     .font(.caption).foregroundStyle(Theme.textTertiary)
                     .lineLimit(1).truncationMode(.middle)
