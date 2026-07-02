@@ -19,6 +19,9 @@ final class TerminalSessionLauncher: @MainActor SessionLauncher {
     /// Called after a node's session launch is built + started, so the host can
     /// make it openable (record a terminal tab). Passes the launch + node id.
     var onLaunched: ((SessionLaunch, String) -> Void)?
+    /// Writes the per-session MCP config enabling the `helm_complete` tool and returns its
+    /// path; nil launches without the tool (e.g. the local server isn't up yet).
+    var mcpConfigProvider: ((_ sessionID: String, _ completionToken: String) -> String?)?
 
     init(sessions: SessionManager, terminals: TerminalController,
          projectForPath: @escaping (String) -> Project?) {
@@ -34,11 +37,13 @@ final class TerminalSessionLauncher: @MainActor SessionLauncher {
         let project = projectForPath(nodeLaunch.workingDirectory)
             ?? Project(name: URL(fileURLWithPath: nodeLaunch.workingDirectory).lastPathComponent,
                        path: nodeLaunch.workingDirectory)
+        let mcpConfigPath = mcpConfigProvider?(nodeLaunch.sessionID, nodeLaunch.completionToken)
         guard let launch = sessions.makeNewSessionLaunch(
             project: project,
             prompt: nodeLaunch.prompt,
             model: nodeLaunch.params.model,
             permissionMode: nodeLaunch.params.permissionMode?.sessionMode ?? .default,
+            mcpConfigPath: mcpConfigPath,
             sessionID: nodeLaunch.sessionID
         ) else {
             // No usable `claude` binary: the engine already marked this node

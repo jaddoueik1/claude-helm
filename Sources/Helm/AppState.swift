@@ -120,6 +120,12 @@ final class AppState {
         launcher.onLaunched = { [weak self] launch, nodeID in
             self?.recordWorkflowSession(launch: launch, nodeID: nodeID)
         }
+        launcher.mcpConfigProvider = { [weak self] sessionID, completionToken in
+            guard let self, let server = self.remoteServer else { return nil }
+            return HookBridge.writeCompletionMCPConfig(
+                sessionID: sessionID, completionToken: completionToken,
+                pairingToken: server.token, port: server.port)?.path
+        }
         terminals.onProcessTerminated = { [weak self] sessionID, code in
             Task { @MainActor in self?.handleProcessTermination(sessionID: sessionID, exitCode: code) }
         }
