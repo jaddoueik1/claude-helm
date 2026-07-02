@@ -298,8 +298,18 @@ final class RemoteServer {
             }
             DispatchQueue.main.async {
                 self.app?.deliverAttention(title: title, body: body)
-                self.app?.handleHookEvent(event: event, sessionID: d["session_id"] as? String ?? "")
             }
+            return RemoteServer.http(Data("{\"ok\":true}".utf8), "application/json")
+        }
+
+        // Called by the helm_complete MCP tool when a node's task is done.
+        server["/internal/complete"] = { [weak self] request in
+            guard let self, self.authorized(request) else {
+                return RemoteServer.http(Data("forbidden".utf8), "text/plain", status: 403, reason: "Forbidden")
+            }
+            let d = ((try? JSONSerialization.jsonObject(with: Data(request.body))) as? [String: Any]) ?? [:]
+            let token = d["token"] as? String ?? ""
+            DispatchQueue.main.async { self.app?.handleWorkflowComplete(token: token) }
             return RemoteServer.http(Data("{\"ok\":true}".utf8), "application/json")
         }
 

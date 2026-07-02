@@ -600,11 +600,11 @@ final class AppState {
 
     // MARK: - Workflows
 
-    /// Called by `RemoteServer` when a Claude hook fires. A `Stop` event means the
-    /// node's session finished its turn → advance the owning workflow run.
-    func handleHookEvent(event: String, sessionID: String) {
-        guard event == "Stop", !sessionID.isEmpty else { return }
-        workflows.sessionStopped(sessionID: sessionID)
+    /// Called by `RemoteServer` when the helm_complete MCP tool fires for a node.
+    /// The token uniquely identifies the running node; advance its workflow run.
+    func handleWorkflowComplete(token: String) {
+        guard !token.isEmpty else { return }
+        workflows.completeByToken(token)
     }
 
     /// Resolve a workflow by name across scopes, parse it, and start a run in `project`.
