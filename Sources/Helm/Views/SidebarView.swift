@@ -6,6 +6,9 @@ struct SidebarView: View {
     @Environment(AppState.self) private var app
     @Binding var showNewSpace: Bool
 
+    @State private var editingSpace: Space?
+    @State private var editingProject: Project?
+
     var body: some View {
         VStack(spacing: 0) {
             wordmark
@@ -42,6 +45,16 @@ struct SidebarView: View {
             footer
         }
         .background(Theme.sidebar)
+        .sheet(item: $editingSpace) { space in
+            EditEntitySheet(title: "Edit Space", name: space.name, description: space.description) { name, description in
+                app.workspace.updateSpace(id: space.id, name: name, description: description)
+            }
+        }
+        .sheet(item: $editingProject) { project in
+            EditEntitySheet(title: "Edit Project", name: project.name, description: project.description) { name, description in
+                app.workspace.updateProject(id: project.id, name: name, description: description)
+            }
+        }
     }
 
     // MARK: - Header
@@ -109,6 +122,7 @@ struct SidebarView: View {
         .contextMenu {
             Button("View Knowledge Graph") { app.selection = .space(space.id) }
             Button("Add Project…") { addProject(to: space) }
+            Button("Edit…") { editingSpace = space }
             Divider()
             Button("Remove Space", role: .destructive) { app.workspace.removeSpace(id: space.id) }
         }
@@ -142,6 +156,7 @@ struct SidebarView: View {
             Button("Reveal in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.path)])
             }
+            Button("Edit…") { editingProject = project }
             Divider()
             Button("Remove from Space", role: .destructive) { app.workspace.removeProject(id: project.id) }
         }
