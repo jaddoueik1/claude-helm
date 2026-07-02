@@ -115,13 +115,22 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertTrue(after.contains { if case .launch(let l) = $0 { l.nodeID == "plan" } else { false } })
     }
 
-    func testLaunchPromptAsksForCompletionTool() {
+    func testLaunchCarriesSystemPromptMandateAndTaskId() {
         let engine = WorkflowEngine(document: doc(specGate: .auto), runID: UUID(),
                                     projectRoot: root, inputs: ["feature": "x"],
                                     completionTokenFactory: { "TOKEN-123" })
         let specLaunch = engine.start().compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
         XCTAssertEqual(specLaunch.completionToken, "TOKEN-123")
-        XCTAssertTrue(specLaunch.prompt.contains("call the `helm_complete` tool to signal completion"))
+        // Task id (= completion token) is surfaced to the model in the system prompt,
+        // with a forceful, unmissable mandate to call helm_complete.
+        XCTAssertTrue(specLaunch.systemPrompt.contains("TOKEN-123"))
+        XCTAssertTrue(specLaunch.systemPrompt.contains("helm_complete"))
+        XCTAssertTrue(specLaunch.systemPrompt.contains("task_id=\"TOKEN-123\""))
+        XCTAssertTrue(specLaunch.systemPrompt.uppercased().contains("MUST"))
+        // The old soft suffix is gone; the user prompt keeps only a short reminder.
+        XCTAssertFalse(specLaunch.prompt.contains("call the `helm_complete` tool to signal completion"))
+        XCTAssertTrue(specLaunch.prompt.contains("Remember"))
+        XCTAssertTrue(specLaunch.prompt.contains("helm_complete"))
         XCTAssertEqual(engine.run.nodeRun(id: "spec")?.completionToken, "TOKEN-123")
     }
 

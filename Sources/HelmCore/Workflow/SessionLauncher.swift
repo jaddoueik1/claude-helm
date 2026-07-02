@@ -6,13 +6,15 @@ public struct NodeLaunch: Sendable, Equatable {
     public var nodeID: String
     public var sessionID: String          // pre-assigned UUID string
     public var prompt: String
+    public var systemPrompt: String       // appended via `--append-system-prompt`
     public var params: ParamSet           // fully resolved
     public var workingDirectory: String
     public var completionToken: String
 
-    public init(nodeID: String, sessionID: String, prompt: String,
+    public init(nodeID: String, sessionID: String, prompt: String, systemPrompt: String = "",
                 params: ParamSet, workingDirectory: String, completionToken: String) {
         self.nodeID = nodeID; self.sessionID = sessionID; self.prompt = prompt
+        self.systemPrompt = systemPrompt
         self.params = params; self.workingDirectory = workingDirectory
         self.completionToken = completionToken
     }

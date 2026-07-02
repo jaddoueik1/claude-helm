@@ -119,14 +119,15 @@ public final class WorkflowEngine {
         let resolved = resolver.resolve(layers: [def.params, document.defaults])
         let token = completionToken()
         let prompt = buildPrompt(for: def, completionToken: token)
+        let systemPrompt = buildSystemPrompt(for: def, completionToken: token)
         run.update(def.id) {
             $0.status = .running; $0.startedAt = Date()
             $0.sessionIDs.append(sessionID); $0.resolvedParams = resolved; $0.attempts += 1
             $0.completionToken = token
         }
         return .launch(NodeLaunch(nodeID: def.id, sessionID: sessionID, prompt: prompt,
-                                  params: resolved, workingDirectory: projectRoot.path,
-                                  completionToken: token))
+                                  systemPrompt: systemPrompt, params: resolved,
+                                  workingDirectory: projectRoot.path, completionToken: token))
     }
 
     private func buildPrompt(for def: NodeDef, completionToken: String) -> String {
@@ -141,8 +142,20 @@ public final class WorkflowEngine {
         var prompt = def.recipe.promptTemplate ?? ""
         for (key, value) in vars { prompt = prompt.replacingOccurrences(of: "{{\(key)}}", with: value) }
         if let skill = def.recipe.skill { prompt = "Use the \(skill) skill.\n\n" + prompt }
-        prompt += "\n\nWhen this task is fully complete, call the `helm_complete` tool to signal completion."
+        prompt += "\n\nRemember: end this step by calling the `helm_complete` tool with your task_id (given in your system prompt)."
         return prompt
+    }
+
+    /// The mandatory workflow contract, appended to Claude Code's default system prompt.
+    /// Carries the node's task id (= its completion token) and forces the run's only
+    /// exit — the `helm_complete` tool call — so a node reliably reaches its end state.
+    private func buildSystemPrompt(for def: NodeDef, completionToken token: String) -> String {
+        """
+        You are running as an automated step in a Helm workflow. Your task id for this \
+        step is `\(token)`. This step does not end until you call the `helm_complete` tool \
+        with task_id="\(token)". You MUST call it exactly once, as your final action, after \
+        the task is fully complete — do not stop, yield, or hand back control without calling it.
+        """
     }
 
     private func node(_ id: String) -> NodeDef? { document.nodes.first { $0.id == id } }
