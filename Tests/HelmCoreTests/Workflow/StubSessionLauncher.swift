@@ -3,7 +3,7 @@ import Foundation
 
 /// A real `SessionLauncher`: assembles args via `SessionManager.makeNewSessionLaunch`
 /// (honoring the engine's pre-assigned session id), runs the launch's executable as
-/// a subprocess, and on exit calls `manager.sessionStopped` — the Stop hook's stand-in.
+/// a subprocess, and on exit calls `manager.completeByToken` — the completion tool's stand-in.
 @MainActor
 final class StubSessionLauncher: SessionLauncher {
     private let sessions: SessionManager
@@ -33,13 +33,13 @@ final class StubSessionLauncher: SessionLauncher {
         if let rel = outputsByNode[nodeLaunch.nodeID] {
             launch.environment["HELM_STUB_OUT"] = projectRoot.appendingPathComponent(rel).path
         }
-        let sid = nodeLaunch.sessionID
+        let token = nodeLaunch.completionToken
         DispatchQueue.global().async { [weak self] in
             _ = ProcessRunner.run(executable: launch.executable,
                                   arguments: launch.arguments,
                                   currentDirectory: launch.workingDirectory,
                                   environment: launch.environment)
-            DispatchQueue.main.async { self?.manager?.sessionStopped(sessionID: sid) }
+            DispatchQueue.main.async { self?.manager?.completeByToken(token) }
         }
     }
 }
