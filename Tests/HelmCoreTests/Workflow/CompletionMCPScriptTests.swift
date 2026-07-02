@@ -38,7 +38,10 @@ final class CompletionMCPScriptTests: XCTestCase {
         proc.environment = ["HELM_TOKEN": token, "HELM_PORT": "1", "HELM_PAIRING": "pair"]
         let inPipe = Pipe(); let outPipe = Pipe()
         proc.standardInput = inPipe; proc.standardOutput = outPipe
-        try? proc.run()
+        do { try proc.run() } catch { return nil }   // launch failure → nil → XCTSkip, same as python3-absent
+        // Payloads here are tiny (well under the OS pipe buffer), so writing all of stdin
+        // before draining stdout cannot deadlock. Do not reuse this for large I/O without
+        // draining stdout on a background queue while writing stdin.
         inPipe.fileHandleForWriting.write(Data((requests.joined(separator: "\n") + "\n").utf8))
         try? inPipe.fileHandleForWriting.close()
         let out = outPipe.fileHandleForReading.readDataToEndOfFile()
