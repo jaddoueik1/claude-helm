@@ -71,6 +71,14 @@ public final class WorkspaceStore {
         save()
     }
 
+    public func updateSpace(id: Space.ID, name: String, description: String?) {
+        guard let idx = spaces.firstIndex(where: { $0.id == id }) else { return }
+        let trimmedDescription = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        spaces[idx].name = name.trimmingCharacters(in: .whitespaces)
+        spaces[idx].description = (trimmedDescription?.isEmpty ?? true) ? nil : trimmedDescription
+        save()
+    }
+
     public func setSymbol(_ symbol: String, forSpace id: Space.ID) {
         guard let idx = spaces.firstIndex(where: { $0.id == id }) else { return }
         spaces[idx].symbol = symbol

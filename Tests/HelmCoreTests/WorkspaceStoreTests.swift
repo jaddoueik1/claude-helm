@@ -57,6 +57,28 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(store.allProjects.isEmpty)
     }
 
+    func testUpdateSpaceSetsNameAndDescription() {
+        let store = WorkspaceStore(fileURL: tempURL())
+        let space = store.addSpace(name: "S")
+        store.updateSpace(id: space.id, name: "Renamed", description: "A longer note about this space.")
+        XCTAssertEqual(store.spaces.first?.name, "Renamed")
+        XCTAssertEqual(store.spaces.first?.description, "A longer note about this space.")
+    }
+
+    func testUpdateSpaceTrimsAndNilsEmptyDescription() {
+        let store = WorkspaceStore(fileURL: tempURL())
+        let space = store.addSpace(name: "S")
+        store.updateSpace(id: space.id, name: "  Renamed  ", description: "   ")
+        XCTAssertEqual(store.spaces.first?.name, "Renamed")
+        XCTAssertNil(store.spaces.first?.description)
+    }
+
+    func testUpdateSpaceIsNoOpForUnknownID() {
+        let store = WorkspaceStore(fileURL: tempURL())
+        store.updateSpace(id: UUID(), name: "X", description: nil)
+        XCTAssertTrue(store.spaces.isEmpty)
+    }
+
     func testEmptyFileLoadsEmpty() {
         let store = WorkspaceStore(fileURL: tempURL())
         XCTAssertTrue(store.spaces.isEmpty)
