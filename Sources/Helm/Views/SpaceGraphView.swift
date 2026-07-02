@@ -11,6 +11,7 @@ struct SpaceGraphView: View {
     @State private var rendering = false
     @State private var loadError: String?
     @State private var showKG = false
+    @State private var showEditSpace = false
 
     private var status: KGStatus? { app.kgStatuses[space.id] }
     private var building: Bool { app.isBuildingKG(space: space) }
@@ -27,6 +28,11 @@ struct SpaceGraphView: View {
         .background(Theme.bg)
         .navigationTitle(space.name)
         .sheet(isPresented: $showKG) { KnowledgeGraphSheet(space: space) }
+        .sheet(isPresented: $showEditSpace) {
+            EditEntitySheet(title: "Edit Space", name: space.name, description: space.description) { name, description in
+                app.workspace.updateSpace(id: space.id, name: name, description: description)
+            }
+        }
         .task(id: reloadToken) { await render() }
     }
 
@@ -37,7 +43,22 @@ struct SpaceGraphView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Image(systemName: space.symbol).font(.title3).foregroundStyle(Theme.accent)
-            Text(space.name).font(.title2.bold()).foregroundStyle(Theme.textPrimary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(space.name).font(.title2.bold()).foregroundStyle(Theme.textPrimary)
+                    Button { showEditSpace = true } label: {
+                        Image(systemName: "pencil")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.textTertiary)
+                    .help("Edit space")
+                }
+                if let description = space.description, !description.isEmpty {
+                    Text(description)
+                        .font(.callout).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if let status, status.isBuilt {
                 Text("\(status.nodes) nodes · \(status.edges) edges")
                     .font(.caption).foregroundStyle(Theme.textSecondary)
