@@ -88,6 +88,17 @@ public final class WorkflowManager {
         interpret(engine.handle(.sessionCompleted(sessionID: sessionID)), runID: info.runID)
     }
 
+    /// The workflow completion MCP tool fired for a node, identified by its unique
+    /// completion token (delivered via `POST /internal/complete`). Advance the owning
+    /// run. A call for an unknown/stale token — already-completed node, cancelled run,
+    /// or a duplicate — is a harmless no-op (the engine ignores completions for a node
+    /// that is not `.running`).
+    public func completeByToken(_ token: String) {
+        guard let entry = sessionInfo.first(where: { $0.value.token == token }),
+              let engine = engines[entry.value.runID] else { return }
+        interpret(engine.handle(.sessionCompleted(sessionID: entry.key)), runID: entry.value.runID)
+    }
+
     public func approveGate(runID: UUID, nodeID: String) {
         guard let engine = engines[runID] else { return }
         interpret(engine.handle(.gateApproved(nodeID: nodeID)), runID: runID)

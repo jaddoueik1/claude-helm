@@ -130,6 +130,28 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertTrue(launcher.launches.contains { $0.nodeID == "plan" })
     }
 
+    func testCompleteByTokenAdvancesRun_andIgnoresUnknownToken() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc(), projectRoot: root, inputs: ["feature": "x"])
+        let specToken = launcher.launches[0].completionToken
+
+        // Unknown/stale token → harmless no-op.
+        manager.completeByToken("no-such-token")
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .running)
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
+
+        // The node's real token → spec completes, plan launches.
+        manager.completeByToken(specToken)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .succeeded)
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "plan" })
+
+        // Duplicate call for an already-completed node is ignored.
+        manager.completeByToken(specToken)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "spec")?.status, .succeeded)
+    }
+
     /// After an app relaunch the manager starts empty (engines + sessionInfo were
     /// in-memory only). Rehydrating a persisted, still-running run must restore its
     /// session→node mapping so the Stop hook that arrives *after* the relaunch advances
