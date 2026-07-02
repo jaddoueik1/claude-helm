@@ -9,6 +9,8 @@ public struct Project: Codable, Identifiable, Hashable, Sendable {
     /// Absolute path to the project directory.
     public var path: String
     public var addedAt: Date
+    /// Optional free-form notes, set via the Edit dialog. `nil` when unset.
+    public var description: String? = nil
 
     public init(id: UUID = UUID(), name: String, path: String, addedAt: Date = Date()) {
         self.id = id
@@ -37,6 +39,8 @@ public struct Space: Codable, Identifiable, Hashable, Sendable {
     /// SF Symbol name shown next to the space in the sidebar.
     public var symbol: String
     public var projects: [Project]
+    /// Optional free-form notes, set via the Edit dialog. `nil` when unset.
+    public var description: String? = nil
 
     public init(id: UUID = UUID(), name: String, symbol: String = "folder", projects: [Project] = []) {
         self.id = id
