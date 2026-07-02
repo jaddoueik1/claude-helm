@@ -136,6 +136,18 @@ public final class WorkspaceStore {
         }
     }
 
+    public func updateProject(id: Project.ID, name: String, description: String?) {
+        for i in spaces.indices {
+            if let j = spaces[i].projects.firstIndex(where: { $0.id == id }) {
+                let trimmedDescription = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+                spaces[i].projects[j].name = name.trimmingCharacters(in: .whitespaces)
+                spaces[i].projects[j].description = (trimmedDescription?.isEmpty ?? true) ? nil : trimmedDescription
+                save()
+                return
+            }
+        }
+    }
+
     /// Updates the on-disk path of a project (used when relocating a moved dir).
     public func updateProjectPath(id: Project.ID, to path: String) {
         let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
