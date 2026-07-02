@@ -27,7 +27,7 @@ enum HookBridge {
     static func install(token: String, port: UInt16) {
         try? FileManager.default.createDirectory(at: hooksDir, withIntermediateDirectories: true)
         try? scriptContents(token: token, port: port).write(to: scriptURL, atomically: true, encoding: .utf8)
-        try? completionScriptContents().write(to: scriptCompletionURL, atomically: true, encoding: .utf8)
+        try? CompletionMCPScript.python.write(to: scriptCompletionURL, atomically: true, encoding: .utf8)
         try? settingsContents().write(to: settingsURL, atomically: true, encoding: .utf8)
     }
 
@@ -125,64 +125,4 @@ enum HookBridge {
         """
     }
 
-    /// The stdio MCP server (newline-delimited JSON-RPC) exposing a single no-arg tool,
-    /// `helm_complete`, which POSTs the baked-in token to Helm's /internal/complete.
-    private static func completionScriptContents() -> String {
-        """
-        #!/usr/bin/env python3
-        # Helm workflow completion MCP server (stdio, newline-delimited JSON-RPC).
-        import sys, json, os, urllib.request
-        TOKEN = os.environ.get("HELM_TOKEN", "")
-        PORT = os.environ.get("HELM_PORT", "8765")
-        PAIRING = os.environ.get("HELM_PAIRING", "")
-        TOOL = {
-            "name": "helm_complete",
-            "description": "Call this when the current workflow task is fully complete.",
-            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-        }
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        def ok(mid, res):
-            send({"jsonrpc": "2.0", "id": mid, "result": res})
-        def post_complete():
-            try:
-                body = json.dumps({"token": TOKEN}).encode()
-                req = urllib.request.Request(
-                    "http://127.0.0.1:" + PORT + "/internal/complete", data=body,
-                    headers={"Content-Type": "application/json", "x-helm-token": PAIRING})
-                urllib.request.urlopen(req, timeout=5)
-                return True
-            except Exception:
-                return False
-        def main():
-            for line in sys.stdin:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    msg = json.loads(line)
-                except Exception:
-                    continue
-                method = msg.get("method"); mid = msg.get("id")
-                if method == "initialize":
-                    ok(mid, {"protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
-                             "capabilities": {"tools": {}},
-                             "serverInfo": {"name": "helm", "version": "1.0.0"}})
-                elif method == "tools/list":
-                    ok(mid, {"tools": [TOOL]})
-                elif method == "tools/call":
-                    name = msg.get("params", {}).get("name")
-                    if name == "helm_complete":
-                        done = post_complete()
-                        text = "recorded" if done else "could not reach Helm (it may not be running)"
-                        ok(mid, {"content": [{"type": "text", "text": text}]})
-                    else:
-                        ok(mid, {"content": [{"type": "text", "text": "unknown tool"}], "isError": True})
-                elif mid is not None:
-                    send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}})
-            return 0
-        if __name__ == "__main__":
-            sys.exit(main())
-        """
-    }
 }
