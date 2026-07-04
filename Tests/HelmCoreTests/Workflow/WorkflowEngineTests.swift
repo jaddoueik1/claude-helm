@@ -195,4 +195,65 @@ final class WorkflowEngineTests: XCTestCase {
         nr.childRunID = launch.childRunID
         XCTAssertEqual(nr.childRunID, launch.childRunID)
     }
+
+    private func wfDoc(maxDepth: Int? = nil) -> WorkflowDocument {
+        WorkflowDocument(name: "outer", nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(),
+                    params: ParamSet(maxDepth: maxDepth), workflowRef: "sub",
+                    with: ["feature": "{{topic}}"]),
+        ])
+    }
+
+    func testWorkflowNodeEmitsStartSubRun() {
+        let fixed = UUID()
+        let engine = WorkflowEngine(document: wfDoc(), runID: UUID(), projectRoot: root,
+                                    inputs: ["topic": "voice"], childRunIDFactory: { fixed })
+        let effects = engine.start()
+        guard case .startSubRun(let s)? = effects.first else { return XCTFail("expected .startSubRun") }
+        XCTAssertEqual(s.workflowRef, "sub")
+        XCTAssertEqual(s.inputs["feature"], "voice")
+        XCTAssertEqual(s.depth, 1)
+        XCTAssertEqual(s.chain, ["outer", "sub"])
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .running)
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.childRunID, fixed)
+    }
+
+    func testSubRunFinishedSuccessSucceedsNode() {
+        let fixed = UUID()
+        let engine = WorkflowEngine(document: wfDoc(), runID: UUID(), projectRoot: root,
+                                    inputs: ["topic": "x"], childRunIDFactory: { fixed })
+        _ = engine.start()
+        let after = engine.handle(.subRunFinished(childRunID: fixed, success: true))
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .succeeded)
+        XCTAssertTrue(after.contains { if case .finished(let ok) = $0 { ok } else { false } })
+    }
+
+    func testSubRunFinishedFailureFailsNode() {
+        let fixed = UUID()
+        let engine = WorkflowEngine(document: wfDoc(), runID: UUID(), projectRoot: root,
+                                    inputs: ["topic": "x"], childRunIDFactory: { fixed })
+        _ = engine.start()
+        let after = engine.handle(.subRunFinished(childRunID: fixed, success: false))
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .failed)
+        XCTAssertEqual(engine.run.status, .failed)
+        XCTAssertTrue(after.contains { if case .nodeFailed = $0 { true } else { false } })
+    }
+
+    func testMaxDepthExceededFailsNodeWithoutSubRun() {
+        // depth starts at 1; node maxDepth 1 → 1+1 > 1 → fail, no sub-run.
+        let engine = WorkflowEngine(document: wfDoc(maxDepth: 1), runID: UUID(), projectRoot: root,
+                                    inputs: ["topic": "x"], depth: 1, chain: ["root"])
+        let effects = engine.start()
+        XCTAssertFalse(effects.contains { if case .startSubRun = $0 { true } else { false } })
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .failed)
+    }
+
+    func testCycleFailsNode() {
+        // chain already contains "sub" → launching "sub" would recurse.
+        let engine = WorkflowEngine(document: wfDoc(), runID: UUID(), projectRoot: root,
+                                    inputs: ["topic": "x"], depth: 1, chain: ["outer", "sub"])
+        let effects = engine.start()
+        XCTAssertFalse(effects.contains { if case .startSubRun = $0 { true } else { false } })
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .failed)
+    }
 }

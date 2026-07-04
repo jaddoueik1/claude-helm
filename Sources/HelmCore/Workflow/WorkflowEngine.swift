@@ -11,16 +11,25 @@ public final class WorkflowEngine {
     private var sessionToNode: [String: String] = [:]
     private let nextSessionID: () -> String
     private let completionToken: () -> String
+    private let childRunIDFactory: () -> UUID
+    private var childRunToNode: [UUID: String] = [:]
+    private let depth: Int
+    private let chain: [String]
 
     public init(document: WorkflowDocument, runID: UUID, projectRoot: URL,
                 inputs: [String: String],
                 sessionIDFactory: @escaping () -> String = { UUID().uuidString },
-                completionTokenFactory: @escaping () -> String = { UUID().uuidString }) {
+                completionTokenFactory: @escaping () -> String = { UUID().uuidString },
+                childRunIDFactory: @escaping () -> UUID = { UUID() },
+                depth: Int = 0, chain: [String] = []) {
         self.document = document
         self.projectRoot = projectRoot
         self.artifacts = ArtifactStore(projectRoot: projectRoot)
         self.nextSessionID = sessionIDFactory
         self.completionToken = completionTokenFactory
+        self.childRunIDFactory = childRunIDFactory
+        self.depth = depth
+        self.chain = chain.isEmpty ? [document.name] : chain
         var run = WorkflowRun(
             id: runID, workflowName: document.name, workflowVersion: document.version,
             runDir: projectRoot.appendingPathComponent(".helm/runs/\(runID.uuidString)").path,
@@ -35,15 +44,20 @@ public final class WorkflowEngine {
     /// resolves to the right node and advances the run.
     public init(resuming run: WorkflowRun, document: WorkflowDocument, projectRoot: URL,
                 sessionIDFactory: @escaping () -> String = { UUID().uuidString },
-                completionTokenFactory: @escaping () -> String = { UUID().uuidString }) {
+                completionTokenFactory: @escaping () -> String = { UUID().uuidString },
+                childRunIDFactory: @escaping () -> UUID = { UUID() }) {
         self.document = document
         self.projectRoot = projectRoot
         self.artifacts = ArtifactStore(projectRoot: projectRoot)
         self.nextSessionID = sessionIDFactory
         self.completionToken = completionTokenFactory
+        self.childRunIDFactory = childRunIDFactory
+        self.depth = 0
+        self.chain = [document.name]
         self.run = run
         for nodeRun in run.nodeRuns where nodeRun.status == .running {
             if let sessionID = nodeRun.sessionIDs.last { sessionToNode[sessionID] = nodeRun.nodeID }
+            if let childRunID = nodeRun.childRunID { childRunToNode[childRunID] = nodeRun.nodeID }
         }
     }
 
@@ -53,8 +67,6 @@ public final class WorkflowEngine {
 
     public func handle(_ event: EngineEvent) -> [EngineEffect] {
         switch event {
-        case .subRunFinished:
-            return []   // placeholder — wiring is Task 3
         case .sessionCompleted(let sessionID):
             guard let nodeID = sessionToNode[sessionID] else { return [] }
             // Ignore completions for a node no longer running (gate-approved, cancelled,
@@ -62,6 +74,14 @@ public final class WorkflowEngine {
             guard run.nodeRun(id: nodeID)?.status == .running else { return [] }
             sessionToNode[sessionID] = nil
             return onCompleted(nodeID: nodeID)
+        case .subRunFinished(let childRunID, let success):
+            guard let nodeID = childRunToNode[childRunID] else { return [] }
+            guard run.nodeRun(id: nodeID)?.status == .running else { return [] }
+            childRunToNode[childRunID] = nil
+            if success { return onCompleted(nodeID: nodeID) }
+            run.update(nodeID) { $0.status = .failed; $0.error = "nested workflow failed"; $0.endedAt = Date() }
+            run.status = .failed
+            return [.nodeFailed(nodeID: nodeID, reason: "nested workflow failed")]
         case .gateApproved(let nodeID):
             guard run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
             run.update(nodeID) { $0.status = .succeeded; $0.endedAt = Date() }
@@ -116,9 +136,10 @@ public final class WorkflowEngine {
     }
 
     private func launchEffect(for def: NodeDef) -> EngineEffect {
+        let resolved = resolver.resolve(layers: [def.params, document.defaults])
+        if def.type == .workflow { return workflowEffect(for: def, resolved: resolved) }
         let sessionID = nextSessionID()
         sessionToNode[sessionID] = def.id
-        let resolved = resolver.resolve(layers: [def.params, document.defaults])
         let token = completionToken()
         let prompt = buildPrompt(for: def, completionToken: token)
         let systemPrompt = buildSystemPrompt(for: def, completionToken: token)
@@ -130,6 +151,37 @@ public final class WorkflowEngine {
         return .launch(NodeLaunch(nodeID: def.id, sessionID: sessionID, prompt: prompt,
                                   systemPrompt: systemPrompt, params: resolved,
                                   workingDirectory: projectRoot.path, completionToken: token))
+    }
+
+    /// A `.workflow` node starts a nested run instead of a session. Guards recursion
+    /// (maxDepth + cycle) in the pure engine so the manager never has to.
+    private func workflowEffect(for def: NodeDef, resolved: ParamSet) -> EngineEffect {
+        let ref = def.workflowRef ?? ""
+        func fail(_ msg: String) -> EngineEffect {
+            run.update(def.id) {
+                $0.status = .failed; $0.error = msg; $0.endedAt = Date()
+                $0.attempts += 1; $0.resolvedParams = resolved
+            }
+            run.status = .failed
+            return .nodeFailed(nodeID: def.id, reason: msg)
+        }
+        let maxDepth = resolved.maxDepth ?? 2
+        if depth + 1 > maxDepth { return fail("maxDepth \(maxDepth) exceeded") }
+        if chain.contains(ref) { return fail("workflow '\(ref)' would recurse (cycle)") }
+
+        let childRunID = childRunIDFactory()
+        childRunToNode[childRunID] = def.id
+        let vars = resolveVars(for: def)
+        var inputs: [String: String] = [:]
+        for (key, template) in def.with { inputs[key] = applyVars(template, vars) }
+        run.update(def.id) {
+            $0.status = .running; $0.startedAt = Date(); $0.attempts += 1
+            $0.resolvedParams = resolved; $0.childRunID = childRunID
+        }
+        return .startSubRun(SubRunLaunch(parentNodeID: def.id, childRunID: childRunID,
+                                         workflowRef: ref, inputs: inputs,
+                                         depth: depth + 1, chain: chain + [ref],
+                                         workingDirectory: projectRoot.path))
     }
 
     /// Run inputs plus this node's resolved upstream artifact paths — the `{{var}}` values.
