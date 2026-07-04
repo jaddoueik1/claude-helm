@@ -246,6 +246,7 @@ final class WorkflowEngineTests: XCTestCase {
         let effects = engine.start()
         XCTAssertFalse(effects.contains { if case .startSubRun = $0 { true } else { false } })
         XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .failed)
+        XCTAssertEqual(engine.run.status, .failed)
     }
 
     func testCycleFailsNode() {
@@ -255,5 +256,22 @@ final class WorkflowEngineTests: XCTestCase {
         let effects = engine.start()
         XCTAssertFalse(effects.contains { if case .startSubRun = $0 { true } else { false } })
         XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .failed)
+        XCTAssertEqual(engine.run.status, .failed)
+    }
+
+    func testGuardFailureHaltsBatchAndDoesNotLaunchLaterSiblings() {
+        // Two independent roots; the workflow node's cycle guard fires (workflowRef == this
+        // doc's own name), so halting must stop the independent sibling from launching in
+        // the same scheduling batch.
+        let doc = WorkflowDocument(name: "sub", nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(), workflowRef: "sub", with: [:]),
+            NodeDef(id: "other", recipe: Recipe(promptTemplate: "x")),
+        ])
+        let engine = WorkflowEngine(document: doc, runID: UUID(), projectRoot: root, inputs: [:])
+        let effects = engine.start()
+        XCTAssertEqual(engine.run.status, .failed)
+        XCTAssertFalse(effects.contains { if case .launch = $0 { true } else { false } })
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .failed)
+        XCTAssertEqual(engine.run.nodeRun(id: "other")?.status, .pending)
     }
 }

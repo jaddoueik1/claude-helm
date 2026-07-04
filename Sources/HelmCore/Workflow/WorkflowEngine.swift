@@ -116,6 +116,10 @@ public final class WorkflowEngine {
     // MARK: - Advancing
 
     private func advance() -> [EngineEffect] {
+        // A terminal run never advances again; a late completion for an orphaned
+        // session (e.g. a sibling launched before a guard failure) is a no-op.
+        guard run.status == .running || run.status == .paused else { return [] }
+
         let completed = Set(run.nodeRuns.filter { $0.status == .succeeded }.map(\.nodeID))
         let runnable: [NodeDef]
         do { runnable = try WorkflowScheduler.runnable(nodes: document.nodes, completed: completed) }
@@ -131,7 +135,10 @@ public final class WorkflowEngine {
         }
 
         var effects: [EngineEffect] = []
-        for def in pending { effects.append(launchEffect(for: def)) }
+        for def in pending {
+            effects.append(launchEffect(for: def))
+            if run.status == .failed { break }
+        }
         return effects
     }
 
@@ -159,7 +166,8 @@ public final class WorkflowEngine {
         let ref = def.workflowRef ?? ""
         func fail(_ msg: String) -> EngineEffect {
             run.update(def.id) {
-                $0.status = .failed; $0.error = msg; $0.endedAt = Date()
+                $0.status = .failed; $0.error = msg
+                $0.startedAt = Date(); $0.endedAt = Date()
                 $0.attempts += 1; $0.resolvedParams = resolved
             }
             run.status = .failed
