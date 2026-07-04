@@ -76,4 +76,32 @@ final class WorkflowValidatorTests: XCTestCase {
         XCTAssertTrue(errs.contains(.validation("node id is required")))
         XCTAssertFalse(errs.contains { if case .validation(let m) = $0 { return m.contains("node  ") } else { return false } })
     }
+
+    func testWorkflowNodeRequiresWorkflowName() {
+        let doc = WorkflowDocument(name: "w", nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe())])   // no workflowRef
+        XCTAssertTrue(WorkflowValidator.validate(doc)
+            .contains(.validation("node build: a workflow node needs a 'workflow' name")))
+    }
+
+    func testWorkflowNodeDoesNotRequireSkillOrPrompt() {
+        let doc = WorkflowDocument(name: "w", nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(), workflowRef: "sub")])
+        XCTAssertFalse(WorkflowValidator.validate(doc)
+            .contains(.validation("node build needs a skill or prompt")))
+    }
+
+    func testOrchestratorStillRejected() {
+        let doc = WorkflowDocument(name: "w", nodes: [
+            NodeDef(id: "o", type: .orchestrator, recipe: Recipe(promptTemplate: "x"))])
+        XCTAssertTrue(WorkflowValidator.validate(doc)
+            .contains(.validation("node o: node type 'orchestrator' is not supported in this version")))
+    }
+
+    func testWorkflowRefOnNonWorkflowNodeRejected() {
+        let doc = WorkflowDocument(name: "w", nodes: [
+            NodeDef(id: "s", recipe: Recipe(promptTemplate: "x"), workflowRef: "sub")])
+        XCTAssertTrue(WorkflowValidator.validate(doc)
+            .contains(.validation("node s: 'workflow' is only valid on a workflow node")))
+    }
 }

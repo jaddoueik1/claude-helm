@@ -20,7 +20,7 @@ public enum WorkflowValidator {
             if !ids.insert(node.id).inserted {
                 errors.append(.validation("duplicate node id: \(node.id)"))
             }
-            if node.recipe.skill == nil && node.recipe.promptTemplate == nil {
+            if node.type == .session && node.recipe.skill == nil && node.recipe.promptTemplate == nil {
                 errors.append(.validation("node \(node.id) needs a skill or prompt"))
             }
         }
@@ -37,8 +37,14 @@ public enum WorkflowValidator {
             uniquingKeysWith: { first, _ in first }
         )
         for node in doc.nodes where !node.id.isEmpty {
-            if node.type != .session {
+            if node.type == .orchestrator {
                 errors.append(.validation("node \(node.id): node type '\(node.type.rawValue)' is not supported in this version"))
+            }
+            if node.type == .workflow && (node.workflowRef ?? "").isEmpty {
+                errors.append(.validation("node \(node.id): a workflow node needs a 'workflow' name"))
+            }
+            if node.type != .workflow && node.workflowRef != nil {
+                errors.append(.validation("node \(node.id): 'workflow' is only valid on a workflow node"))
             }
             if node.gate == .conditional {
                 errors.append(.validation("node \(node.id): 'conditional' gate is not supported in this version"))

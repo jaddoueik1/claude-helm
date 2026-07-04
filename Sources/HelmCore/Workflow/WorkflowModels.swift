@@ -135,9 +135,11 @@ public struct NodeDef: Codable, Sendable, Equatable {
     public var inputs: [String: ArtifactBinding]
     public var outputs: [String: String]   // output name -> glob
     public var gate: GateKind
+    public var workflowRef: String?         // `workflow:` — target for a .workflow node
+    public var with: [String: String]       // `with:` — templated run-params for the nested workflow
 
     private enum CodingKeys: String, CodingKey {
-        case id, needs, type, recipe, inputs, outputs, gate
+        case id, needs, type, recipe, inputs, outputs, gate, workflowRef = "workflow", with
     }
 
     public init(from decoder: Decoder) throws {
@@ -145,10 +147,12 @@ public struct NodeDef: Codable, Sendable, Equatable {
         id = try c.decode(String.self, forKey: .id)
         needs = try c.decodeIfPresent([String].self, forKey: .needs) ?? []
         type = try c.decodeIfPresent(NodeType.self, forKey: .type) ?? .session
-        recipe = try c.decode(Recipe.self, forKey: .recipe)
+        recipe = try c.decodeIfPresent(Recipe.self, forKey: .recipe) ?? Recipe()
         inputs = try c.decodeIfPresent([String: ArtifactBinding].self, forKey: .inputs) ?? [:]
         outputs = try c.decodeIfPresent([String: String].self, forKey: .outputs) ?? [:]
         gate = try c.decodeIfPresent(GateKind.self, forKey: .gate) ?? .auto
+        workflowRef = try c.decodeIfPresent(String.self, forKey: .workflowRef)
+        with = try c.decodeIfPresent([String: String].self, forKey: .with) ?? [:]
         // Param fields live at the same level as the structural keys above.
         params = try ParamSet(from: decoder)
     }
@@ -156,10 +160,13 @@ public struct NodeDef: Codable, Sendable, Equatable {
     /// Test/programmatic constructor.
     public init(id: String, needs: [String] = [], type: NodeType = .session,
                 recipe: Recipe, params: ParamSet = ParamSet(),
+                workflowRef: String? = nil,
                 inputs: [String: ArtifactBinding] = [:],
+                with: [String: String] = [:],
                 outputs: [String: String] = [:], gate: GateKind = .auto) {
         self.id = id; self.needs = needs; self.type = type; self.recipe = recipe
         self.params = params; self.inputs = inputs; self.outputs = outputs; self.gate = gate
+        self.workflowRef = workflowRef; self.with = with
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -167,10 +174,13 @@ public struct NodeDef: Codable, Sendable, Equatable {
         try c.encode(id, forKey: .id)
         if !needs.isEmpty { try c.encode(needs, forKey: .needs) }
         if type != .session { try c.encode(type, forKey: .type) }
-        try c.encode(recipe, forKey: .recipe)
+        // A workflow node has no meaningful recipe; only emit when it carries content.
+        if recipe.skill != nil || recipe.promptTemplate != nil { try c.encode(recipe, forKey: .recipe) }
         if !inputs.isEmpty { try c.encode(inputs, forKey: .inputs) }
         if !outputs.isEmpty { try c.encode(outputs, forKey: .outputs) }
         if gate != .auto { try c.encode(gate, forKey: .gate) }
+        try c.encodeIfPresent(workflowRef, forKey: .workflowRef)
+        if !with.isEmpty { try c.encode(with, forKey: .with) }
         // Param fields live at the node's top level (same as decode).
         try params.encode(to: encoder)
     }
