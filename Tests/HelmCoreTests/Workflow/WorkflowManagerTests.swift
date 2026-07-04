@@ -210,6 +210,59 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertFalse(launcher.launches.contains { $0.nodeID == "plan" })
     }
 
+    private func parentDoc() -> WorkflowDocument {
+        WorkflowDocument(
+            name: "outer",
+            params: [RunInput(name: "topic", prompt: "?", required: true)],
+            nodes: [
+                NodeDef(id: "build", type: .workflow, recipe: Recipe(), workflowRef: "sub",
+                        with: ["topic": "{{topic}}"], outputs: ["impl": "cspec.md"]),
+                NodeDef(id: "ship", needs: ["build"], recipe: Recipe(promptTemplate: "ship {{impl}}"),
+                        inputs: ["impl": ArtifactBinding(from: "build.impl")], outputs: ["ship": "ship.md"]),
+            ])
+    }
+    private func childDoc() -> WorkflowDocument {
+        WorkflowDocument(
+            name: "sub",
+            params: [RunInput(name: "topic", prompt: "?", required: true)],
+            nodes: [NodeDef(id: "cspec", recipe: Recipe(promptTemplate: "spec {{topic}}"),
+                            outputs: ["cspec": "cspec.md"])])
+    }
+
+    func testNestedWorkflowRunAdvancesParent() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["cspec": ["cspec.md"], "ship": ["ship.md"]]
+        let manager = WorkflowManager(launcher: launcher, workflowResolver: { $0 == "sub" ? self.childDoc() : nil })
+        let runID = manager.startRun(document: parentDoc(), projectRoot: root, inputs: ["topic": "voice"])
+
+        // build launches a child run (a cspec session), NOT a "build" session.
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "build" })
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "cspec" })
+
+        drainCompletions(manager, launcher)   // completes cspec → build succeeds → ship → done
+        XCTAssertEqual(manager.run(id: runID)?.status, .succeeded)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "build")?.status, .succeeded)
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "ship" })
+    }
+
+    func testNestedWorkflowNotFoundFailsParentNode() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher, workflowResolver: { _ in nil })
+        let runID = manager.startRun(document: parentDoc(), projectRoot: root, inputs: ["topic": "x"])
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "build")?.status, .failed)
+        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
+    }
+
+    func testNestedWorkflowMissingRequiredParamFailsParentNode() {
+        // Parent passes no `topic`; child requires it.
+        let noTopicParent = WorkflowDocument(name: "outer", nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(), workflowRef: "sub", with: [:])])
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher, workflowResolver: { $0 == "sub" ? self.childDoc() : nil })
+        let runID = manager.startRun(document: noTopicParent, projectRoot: root, inputs: [:])
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "build")?.status, .failed)
+    }
+
     func testRunsInProjectFiltersByRoot() {
         // A sibling project whose path is a string prefix of root — the classic
         // hasPrefix trap (e.g. "proj" vs "proj-v2"). It must NOT leak into root's list.

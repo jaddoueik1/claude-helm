@@ -22,10 +22,14 @@ public final class WorkflowManager {
     private var documents: [UUID: WorkflowDocument] = [:]
     private struct SessionInfo { let runID: UUID; let token: String; let projectRoot: URL }
     private var sessionInfo: [String: SessionInfo] = [:]
+    private let workflowResolver: (String) -> WorkflowDocument?
+    private var subRunParent: [UUID: (parentRunID: UUID, parentNodeID: String)] = [:]
 
     public init(launcher: SessionLauncher,
+                workflowResolver: @escaping (String) -> WorkflowDocument? = { _ in nil },
                 sessionIDFactory: @escaping () -> String = { UUID().uuidString.lowercased() }) {
         self.launcher = launcher
+        self.workflowResolver = workflowResolver
         self.sessionIDFactory = sessionIDFactory
     }
 
@@ -34,9 +38,11 @@ public final class WorkflowManager {
     /// Start a new run of `document` rooted at `projectRoot`. Returns the run id.
     @discardableResult
     public func startRun(document: WorkflowDocument, projectRoot: URL,
-                         inputs: [String: String], runID: UUID = UUID()) -> UUID {
+                         inputs: [String: String], runID: UUID = UUID(),
+                         depth: Int = 0, chain: [String] = []) -> UUID {
         let engine = WorkflowEngine(document: document, runID: runID, projectRoot: projectRoot,
-                                    inputs: inputs, sessionIDFactory: sessionIDFactory)
+                                    inputs: inputs, sessionIDFactory: sessionIDFactory,
+                                    depth: depth, chain: chain)
         engines[runID] = engine
         documents[runID] = document
         stores[runID] = RunStore(runDir: URL(fileURLWithPath: engine.run.runDir))
@@ -134,13 +140,42 @@ public final class WorkflowManager {
                     runID: runID, token: nodeLaunch.completionToken,
                     projectRoot: URL(fileURLWithPath: nodeLaunch.workingDirectory))
                 launcher.launch(nodeLaunch)
-            case .startSubRun:
-                break   // placeholder — wiring is Task 4
+            case .startSubRun(let launch):
+                startSubRun(launch, parentRunID: runID)
             case .awaitGate, .nodeFailed, .finished:
                 break   // reflected in engine.run, mirrored by sync() below
             }
         }
         sync(runID: runID)
+        notifyParentIfTerminal(runID: runID)
+    }
+
+    /// Turn a `.startSubRun` effect into a real nested run. Failure to resolve or a
+    /// missing required child param fails the parent node immediately (no doomed run).
+    private func startSubRun(_ launch: SubRunLaunch, parentRunID: UUID) {
+        func failParent() {
+            guard let engine = engines[parentRunID] else { return }
+            interpret(engine.handle(.subRunFinished(childRunID: launch.childRunID, success: false)),
+                      runID: parentRunID)
+        }
+        guard let childDoc = workflowResolver(launch.workflowRef) else { return failParent() }
+        let missing = childDoc.params.filter { $0.required && launch.inputs[$0.name] == nil }
+        guard missing.isEmpty else { return failParent() }
+        subRunParent[launch.childRunID] = (parentRunID, launch.parentNodeID)
+        startRun(document: childDoc, projectRoot: URL(fileURLWithPath: launch.workingDirectory),
+                 inputs: launch.inputs, runID: launch.childRunID,
+                 depth: launch.depth, chain: launch.chain)
+    }
+
+    /// When a child run reaches a terminal state, report success/failure to the parent node.
+    private func notifyParentIfTerminal(runID: UUID) {
+        guard let run = run(id: runID),
+              run.status == .succeeded || run.status == .failed || run.status == .cancelled,
+              let parent = subRunParent[runID] else { return }
+        subRunParent[runID] = nil
+        guard let parentEngine = engines[parent.parentRunID] else { return }
+        interpret(parentEngine.handle(.subRunFinished(childRunID: runID, success: run.status == .succeeded)),
+                  runID: parent.parentRunID)
     }
 
     private func sync(runID: UUID) {
