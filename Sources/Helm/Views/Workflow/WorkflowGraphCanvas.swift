@@ -144,7 +144,11 @@ struct WorkflowGraphCanvas: View {
                 Spacer()
                 Text(String(describing: cRun.status)).font(.caption2).foregroundStyle(Theme.textTertiary)
             }
-            WorkflowGraphCanvasInner(run: cRun, nodes: cNodes, selected: $selected)
+            // Nested-node selection is LOCAL to the box for now: the shared NodeInspectorView resolves
+            // ids against the parent run only, and child/parent node ids can collide. Full nested drill-in
+            // (open the child node's session / inspect it) needs selection scoped to (runID, nodeID) —
+            // tracked as a follow-up.
+            WorkflowGraphCanvasInner(run: cRun, nodes: cNodes)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(nestedPadding)
@@ -164,7 +168,10 @@ struct WorkflowGraphCanvas: View {
 private struct WorkflowGraphCanvasInner: View {
     let run: WorkflowRun
     let nodes: [NodeDef]
-    @Binding var selected: String?
+    /// Local highlight only — deliberately NOT bound to the parent canvas's `selected`.
+    /// The shared NodeInspectorView resolves ids against the parent run, and child/parent
+    /// node ids can collide, so a nested tap must never write the parent's selection.
+    @State private var selected: String?
 
     private let cellW: CGFloat = 152
     private let cellH: CGFloat = 72
