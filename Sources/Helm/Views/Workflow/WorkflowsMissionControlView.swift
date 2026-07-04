@@ -8,7 +8,11 @@ struct WorkflowsMissionControlView: View {
     @State private var showLaunch = false
     @State private var showLibrary = false
 
-    private var runs: [WorkflowRun] { app.workflows.runs.sorted { $0.startedAt > $1.startedAt } }
+    private var runs: [WorkflowRun] {
+        app.workflows.runs
+            .filter { !app.workflows.isSubRun($0.id) }
+            .sorted { $0.startedAt > $1.startedAt }
+    }
 
     var body: some View {
         HSplitView {

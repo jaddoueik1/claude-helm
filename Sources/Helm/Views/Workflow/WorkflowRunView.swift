@@ -17,8 +17,12 @@ struct WorkflowRunView: View {
                 header(run)
                 Divider().overlay(Theme.stroke)
                 HStack(spacing: 0) {
-                    WorkflowGraphCanvas(run: run, nodes: document?.nodes ?? [], selected: $selected)
-                        .frame(maxWidth: .infinity)
+                    WorkflowGraphCanvas(
+                        run: run, nodes: document?.nodes ?? [], selected: $selected,
+                        childRun: { app.workflows.run(id: $0) },
+                        childNodes: { app.workflows.document(for: $0)?.nodes }
+                    )
+                    .frame(maxWidth: .infinity)
                     if let sel = selected ?? document?.nodes.first?.id {
                         Divider().overlay(Theme.stroke)
                         NodeInspectorView(

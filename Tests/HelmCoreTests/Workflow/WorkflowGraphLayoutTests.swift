@@ -26,4 +26,21 @@ final class WorkflowGraphLayoutTests: XCTestCase {
         let pos = WorkflowGraphLayout.layout(nodes: [node("a"), node("b", ["a"]), node("c", ["a", "b"])])
         XCTAssertEqual(pos["c"]?.column, 2)
     }
+
+    func testGridSizeCountsColumnsAndRows() {
+        let nodes = [
+            NodeDef(id: "a", recipe: Recipe(promptTemplate: "a")),
+            NodeDef(id: "b", needs: ["a"], recipe: Recipe(promptTemplate: "b")),
+            NodeDef(id: "c", needs: ["a"], recipe: Recipe(promptTemplate: "c")),
+        ]
+        let size = WorkflowGraphLayout.gridSize(nodes: nodes)
+        XCTAssertEqual(size.columns, 2)   // a at col 0; b,c at col 1
+        XCTAssertEqual(size.rows, 2)      // b,c share col 1 → 2 rows
+    }
+
+    func testGridSizeEmpty() {
+        let size = WorkflowGraphLayout.gridSize(nodes: [])
+        XCTAssertEqual(size.columns, 0)
+        XCTAssertEqual(size.rows, 0)
+    }
 }

@@ -39,4 +39,13 @@ public enum WorkflowGraphLayout {
         }
         return result
     }
+
+    /// The bounding grid (columns × rows) a `layout` occupies. `(0, 0)` for no nodes.
+    public static func gridSize(nodes: [NodeDef]) -> (columns: Int, rows: Int) {
+        let pos = layout(nodes: nodes)
+        guard !pos.isEmpty else { return (0, 0) }
+        let columns = (pos.values.map(\.column).max() ?? -1) + 1
+        let rows = (pos.values.map(\.row).max() ?? -1) + 1
+        return (columns, rows)
+    }
 }
