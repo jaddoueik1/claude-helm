@@ -20,9 +20,28 @@ public struct NodeLaunch: Sendable, Equatable {
     }
 }
 
+/// A concrete request to start one node's nested workflow run.
+public struct SubRunLaunch: Sendable, Equatable {
+    public var parentNodeID: String
+    public var childRunID: UUID
+    public var workflowRef: String
+    public var inputs: [String: String]     // resolved `with:` values -> child run inputs
+    public var depth: Int                    // this child's depth (parent depth + 1)
+    public var chain: [String]              // workflow names root→this child (incl. target)
+    public var workingDirectory: String     // = parent run's project root
+
+    public init(parentNodeID: String, childRunID: UUID, workflowRef: String,
+                inputs: [String: String], depth: Int, chain: [String], workingDirectory: String) {
+        self.parentNodeID = parentNodeID; self.childRunID = childRunID
+        self.workflowRef = workflowRef; self.inputs = inputs
+        self.depth = depth; self.chain = chain; self.workingDirectory = workingDirectory
+    }
+}
+
 /// Side effects the engine asks the host to perform.
 public enum EngineEffect: Sendable, Equatable {
     case launch(NodeLaunch)
+    case startSubRun(SubRunLaunch)
     case awaitGate(nodeID: String)
     case nodeFailed(nodeID: String, reason: String)
     case finished(success: Bool)
@@ -31,6 +50,7 @@ public enum EngineEffect: Sendable, Equatable {
 /// Events the host feeds back into the engine.
 public enum EngineEvent: Sendable, Equatable {
     case sessionCompleted(sessionID: String)
+    case subRunFinished(childRunID: UUID, success: Bool)
     case gateApproved(nodeID: String)
     case gateRejected(nodeID: String)
 }

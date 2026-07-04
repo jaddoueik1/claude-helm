@@ -134,6 +134,8 @@ public final class WorkflowManager {
                     runID: runID, token: nodeLaunch.completionToken,
                     projectRoot: URL(fileURLWithPath: nodeLaunch.workingDirectory))
                 launcher.launch(nodeLaunch)
+            case .startSubRun:
+                break   // placeholder — wiring is Task 4
             case .awaitGate, .nodeFailed, .finished:
                 break   // reflected in engine.run, mirrored by sync() below
             }

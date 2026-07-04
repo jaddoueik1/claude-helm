@@ -20,16 +20,17 @@ public struct NodeRun: Codable, Sendable, Equatable {
     public var endedAt: Date?
     public var error: String?
     public var completionToken: String?
+    public var childRunID: UUID?             // set for a running/finished .workflow node
 
     public init(nodeID: String, status: NodeRunStatus = .pending,
                 resolvedParams: ParamSet = ParamSet(), sessionIDs: [String] = [],
                 artifacts: [String: String] = [:], attempts: Int = 0,
                 startedAt: Date? = nil, endedAt: Date? = nil, error: String? = nil,
-                completionToken: String? = nil) {
+                completionToken: String? = nil, childRunID: UUID? = nil) {
         self.nodeID = nodeID; self.status = status; self.resolvedParams = resolvedParams
         self.sessionIDs = sessionIDs; self.artifacts = artifacts; self.attempts = attempts
         self.startedAt = startedAt; self.endedAt = endedAt; self.error = error
-        self.completionToken = completionToken
+        self.completionToken = completionToken; self.childRunID = childRunID
     }
 }
 

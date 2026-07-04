@@ -53,7 +53,7 @@ final class WorkflowEngineTests: XCTestCase {
             case .launch(let l):
                 launcher.record(l)
                 queue.append(contentsOf: engine.handle(.sessionCompleted(sessionID: l.sessionID)))
-            case .finished, .nodeFailed, .awaitGate:
+            case .finished, .nodeFailed, .awaitGate, .startSubRun:
                 terminal.append(effect)
             }
         }
@@ -180,5 +180,19 @@ final class WorkflowEngineTests: XCTestCase {
         let dup = engine.handle(.sessionCompleted(sessionID: specLaunch.sessionID))
         XCTAssertTrue(dup.isEmpty)
         XCTAssertEqual(engine.run.nodeRun(id: "spec")?.status, .succeeded)
+    }
+
+    func testSubRunLaunchTypesExistAndVarsResolve() {
+        let launch = SubRunLaunch(parentNodeID: "build", childRunID: UUID(), workflowRef: "sub",
+                                  inputs: ["feature": "x"], depth: 1, chain: ["outer", "sub"],
+                                  workingDirectory: root.path)
+        XCTAssertEqual(launch.inputs["feature"], "x")
+        let effect = EngineEffect.startSubRun(launch)
+        let event = EngineEvent.subRunFinished(childRunID: launch.childRunID, success: true)
+        if case .startSubRun(let s) = effect { XCTAssertEqual(s.workflowRef, "sub") } else { XCTFail() }
+        if case .subRunFinished(_, let ok) = event { XCTAssertTrue(ok) } else { XCTFail() }
+        var nr = NodeRun(nodeID: "build")
+        nr.childRunID = launch.childRunID
+        XCTAssertEqual(nr.childRunID, launch.childRunID)
     }
 }

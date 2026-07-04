@@ -53,6 +53,8 @@ public final class WorkflowEngine {
 
     public func handle(_ event: EngineEvent) -> [EngineEffect] {
         switch event {
+        case .subRunFinished:
+            return []   // placeholder — wiring is Task 3
         case .sessionCompleted(let sessionID):
             guard let nodeID = sessionToNode[sessionID] else { return [] }
             // Ignore completions for a node no longer running (gate-approved, cancelled,
@@ -130,7 +132,8 @@ public final class WorkflowEngine {
                                   workingDirectory: projectRoot.path, completionToken: token))
     }
 
-    private func buildPrompt(for def: NodeDef, completionToken: String) -> String {
+    /// Run inputs plus this node's resolved upstream artifact paths — the `{{var}}` values.
+    private func resolveVars(for def: NodeDef) -> [String: String] {
         var vars = run.inputs
         for (inputName, binding) in def.inputs {
             // binding.from is "<nodeId>.<outputName>"
@@ -139,8 +142,18 @@ public final class WorkflowEngine {
                 vars[inputName] = path
             }
         }
-        var prompt = def.recipe.promptTemplate ?? ""
-        for (key, value) in vars { prompt = prompt.replacingOccurrences(of: "{{\(key)}}", with: value) }
+        return vars
+    }
+
+    private func applyVars(_ template: String, _ vars: [String: String]) -> String {
+        var out = template
+        for (key, value) in vars { out = out.replacingOccurrences(of: "{{\(key)}}", with: value) }
+        return out
+    }
+
+    private func buildPrompt(for def: NodeDef, completionToken: String) -> String {
+        let vars = resolveVars(for: def)
+        var prompt = applyVars(def.recipe.promptTemplate ?? "", vars)
         if let skill = def.recipe.skill { prompt = "Use the \(skill) skill.\n\n" + prompt }
         prompt += "\n\nRemember: end this step by calling the `helm_complete` tool with your task_id (given in your system prompt)."
         return prompt
