@@ -70,6 +70,7 @@ public final class WorkflowManager {
             sessionInfo[sessionID] = SessionInfo(runID: run.id, token: nodeRun.completionToken ?? "",
                                                  projectRoot: projectRoot)
         }
+        relinkSubRuns()
         onRunChanged?(run)
     }
 
@@ -107,6 +108,14 @@ public final class WorkflowManager {
 
     public func run(id: UUID) -> WorkflowRun? { runs.first { $0.id == id } }
 
+    /// True when `runID` is a nested run (has a live parent link, or — after relaunch —
+    /// some parent node references it via `childRunID`). Used to keep sub-runs out of the
+    /// top-level run lists; they appear only inline under their parent.
+    public func isSubRun(_ runID: UUID) -> Bool {
+        if subRunParent[runID] != nil { return true }
+        return runs.contains { $0.nodeRuns.contains { $0.childRunID == runID } }
+    }
+
     /// The parsed definition backing a run — powers the inspector's bindings + provenance.
     public func document(for runID: UUID) -> WorkflowDocument? { documents[runID] }
 
@@ -116,7 +125,7 @@ public final class WorkflowManager {
     public func runs(inProject projectPath: String) -> [WorkflowRun] {
         let base = projectPath.hasSuffix("/") ? String(projectPath.dropLast()) : projectPath
         let prefix = base + "/.helm/runs/"
-        return runs.filter { $0.runDir.hasPrefix(prefix) }
+        return runs.filter { $0.runDir.hasPrefix(prefix) && !isSubRun($0.id) }
     }
 
     /// Cancel a running/paused run: mark it `.cancelled`, stop advancing it (later
@@ -129,6 +138,24 @@ public final class WorkflowManager {
         engines[runID] = nil
         try? stores[runID]?.save(runs[idx])
         onRunChanged?(runs[idx])
+
+        // Cascade to any in-flight child runs so none are orphaned. Drop the parent link
+        // first so the child's own cancellation doesn't try to re-fail this cancelled run.
+        let childIDs = subRunParent.filter { $0.value.parentRunID == runID }.map(\.key)
+        for childID in childIDs { subRunParent[childID] = nil; cancelRun(runID: childID) }
+    }
+
+    /// After rehydration, restore `subRunParent` links for any running `.workflow` node
+    /// whose child run is present and still in flight — so a child completing post-relaunch
+    /// advances its parent. Idempotent; safe to call after each rehydrate regardless of order.
+    private func relinkSubRuns() {
+        for parent in runs {
+            for nr in parent.nodeRuns where nr.status == .running {
+                guard let childID = nr.childRunID, let child = run(id: childID),
+                      child.status == .running || child.status == .paused else { continue }
+                subRunParent[childID] = SubRunLink(parentRunID: parent.id, parentNodeID: nr.nodeID)
+            }
+        }
     }
 
     // MARK: - Effect interpretation

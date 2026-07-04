@@ -281,4 +281,54 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertEqual(manager.runs(inProject: root.path).map(\.id), [a])       // sibling excluded
         XCTAssertEqual(manager.runs(inProject: sibling.path).map(\.id), [sib])
     }
+
+    func testCancelParentCascadesToChildRun() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher, workflowResolver: { $0 == "sub" ? self.childDoc() : nil })
+        let runID = manager.startRun(document: parentDoc(), projectRoot: root, inputs: ["topic": "x"])
+        let childID = manager.run(id: runID)!.nodeRun(id: "build")!.childRunID!
+        XCTAssertEqual(manager.run(id: childID)?.status, .running)
+
+        manager.cancelRun(runID: runID)
+        XCTAssertEqual(manager.run(id: runID)?.status, .cancelled)
+        XCTAssertEqual(manager.run(id: childID)?.status, .cancelled)   // cascaded
+    }
+
+    func testSubRunsAreHiddenFromProjectList() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher, workflowResolver: { $0 == "sub" ? self.childDoc() : nil })
+        let runID = manager.startRun(document: parentDoc(), projectRoot: root, inputs: ["topic": "x"])
+        // The child run exists but the list shows only the root run.
+        XCTAssertEqual(manager.runs(inProject: root.path).map(\.id), [runID])
+        let childID = manager.run(id: runID)!.nodeRun(id: "build")!.childRunID!
+        XCTAssertTrue(manager.isSubRun(childID))
+        XCTAssertFalse(manager.isSubRun(runID))
+    }
+
+    func testRehydrateRelinksParentAndChild() throws {
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root),
+                                      workflowResolver: { $0 == "sub" ? self.childDoc() : nil })
+        let parentID = UUID(); let childID = UUID()
+        let cspecSession = "sess-cspec"
+        let parentRun = WorkflowRun(
+            id: parentID, workflowName: "outer", workflowVersion: 1,
+            runDir: root.appendingPathComponent(".helm/runs/\(parentID.uuidString)").path,
+            inputs: ["topic": "x"], status: .running,
+            nodeRuns: [
+                NodeRun(nodeID: "build", status: .running, attempts: 1, startedAt: Date(), childRunID: childID),
+                NodeRun(nodeID: "ship", status: .pending),
+            ])
+        let childRun = WorkflowRun(
+            id: childID, workflowName: "sub", workflowVersion: 1,
+            runDir: root.appendingPathComponent(".helm/runs/\(childID.uuidString)").path,
+            inputs: ["topic": "x"], status: .running,
+            nodeRuns: [NodeRun(nodeID: "cspec", status: .running, sessionIDs: [cspecSession],
+                               attempts: 1, startedAt: Date(), completionToken: "CT")])
+        manager.rehydrate(run: parentRun, document: parentDoc())
+        manager.rehydrate(run: childRun, document: childDoc())
+
+        // Completing the child (post-relaunch) advances the parent's build node.
+        manager.completeByToken("CT")
+        XCTAssertEqual(manager.run(id: parentID)?.nodeRun(id: "build")?.status, .succeeded)
+    }
 }
