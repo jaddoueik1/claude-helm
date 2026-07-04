@@ -248,6 +248,11 @@ final class WorkflowManagerTests: XCTestCase {
         // received the resolved artifact path (end-to-end data flow, not just control flow).
         XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "build")?.artifacts["impl"]?.hasSuffix("cspec.md"), true)
         XCTAssertTrue(launcher.launches.first { $0.nodeID == "ship" }?.prompt.contains("cspec.md") ?? false)
+
+        // Child stays hidden from the list even after it completed — isSubRun's fallback
+        // (parent nodeRun.childRunID) still matches once subRunParent was cleared on completion.
+        let childID = manager.run(id: runID)!.nodeRun(id: "build")!.childRunID!
+        XCTAssertTrue(manager.isSubRun(childID))
     }
 
     func testNestedWorkflowNotFoundFailsParentNode() {
@@ -330,5 +335,38 @@ final class WorkflowManagerTests: XCTestCase {
         // Completing the child (post-relaunch) advances the parent's build node.
         manager.completeByToken("CT")
         XCTAssertEqual(manager.run(id: parentID)?.nodeRun(id: "build")?.status, .succeeded)
+    }
+
+    func testDirectCancelOfChildFailsParentNode() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher, workflowResolver: { $0 == "sub" ? self.childDoc() : nil })
+        let runID = manager.startRun(document: parentDoc(), projectRoot: root, inputs: ["topic": "x"])
+        let childID = manager.run(id: runID)!.nodeRun(id: "build")!.childRunID!
+        // Cancel the CHILD run directly (not via the parent).
+        manager.cancelRun(runID: childID)
+        XCTAssertEqual(manager.run(id: childID)?.status, .cancelled)
+        // The parent's build node must not be stranded .running — the direct cancel notifies it.
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "build")?.status, .failed)
+        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
+    }
+
+    func testCancelParentCascadesThroughGrandchild() {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let mid = WorkflowDocument(name: "mid", params: [RunInput(name: "topic", prompt: "?", required: true)],
+            nodes: [NodeDef(id: "step", type: .workflow, recipe: Recipe(),
+                            workflowRef: "sub", with: ["topic": "{{topic}}"])])
+        let outer = WorkflowDocument(name: "outer", params: [RunInput(name: "topic", prompt: "?", required: true)],
+            nodes: [NodeDef(id: "build", type: .workflow, recipe: Recipe(),
+                            workflowRef: "mid", with: ["topic": "{{topic}}"])])
+        let manager = WorkflowManager(launcher: launcher, workflowResolver: {
+            switch $0 { case "mid": return mid; case "sub": return self.childDoc(); default: return nil }
+        })
+        let runID = manager.startRun(document: outer, projectRoot: root, inputs: ["topic": "x"])
+        let midID = manager.run(id: runID)!.nodeRun(id: "build")!.childRunID!
+        let subID = manager.run(id: midID)!.nodeRun(id: "step")!.childRunID!
+        XCTAssertEqual(manager.run(id: subID)?.status, .running)
+        manager.cancelRun(runID: runID)
+        XCTAssertEqual(manager.run(id: midID)?.status, .cancelled)   // child cascaded
+        XCTAssertEqual(manager.run(id: subID)?.status, .cancelled)   // grandchild cascaded
     }
 }

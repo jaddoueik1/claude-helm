@@ -139,10 +139,22 @@ public final class WorkflowManager {
         try? stores[runID]?.save(runs[idx])
         onRunChanged?(runs[idx])
 
-        // Cascade to any in-flight child runs so none are orphaned. Drop the parent link
-        // first so the child's own cancellation doesn't try to re-fail this cancelled run.
+        // Cascade DOWN to in-flight children (drop each link before recursing so the
+        // child's own direct-cancel path below doesn't misattribute it to this parent).
         let childIDs = subRunParent.filter { $0.value.parentRunID == runID }.map(\.key)
         for childID in childIDs { subRunParent[childID] = nil; cancelRun(runID: childID) }
+
+        // If this run is itself a nested child being cancelled DIRECTLY (its link survived
+        // the cascade above), tell its parent's engine the child failed so the parent's
+        // .workflow node isn't stranded .running. During a downward cascade this is a no-op
+        // (the caller already cleared this run's link before recursing).
+        if let parent = subRunParent[runID] {
+            subRunParent[runID] = nil
+            if let parentEngine = engines[parent.parentRunID] {
+                interpret(parentEngine.handle(.subRunFinished(childRunID: runID, success: false)),
+                          runID: parent.parentRunID)
+            }
+        }
     }
 
     /// After rehydration, restore `subRunParent` links for any running `.workflow` node
@@ -150,10 +162,10 @@ public final class WorkflowManager {
     /// advances its parent. Idempotent; safe to call after each rehydrate regardless of order.
     private func relinkSubRuns() {
         for parent in runs {
-            for nr in parent.nodeRuns where nr.status == .running {
-                guard let childID = nr.childRunID, let child = run(id: childID),
+            for nodeRun in parent.nodeRuns where nodeRun.status == .running {
+                guard let childID = nodeRun.childRunID, let child = run(id: childID),
                       child.status == .running || child.status == .paused else { continue }
-                subRunParent[childID] = SubRunLink(parentRunID: parent.id, parentNodeID: nr.nodeID)
+                subRunParent[childID] = SubRunLink(parentRunID: parent.id, parentNodeID: nodeRun.nodeID)
             }
         }
     }
