@@ -20,7 +20,7 @@ public struct NodeRun: Codable, Sendable, Equatable {
     public var endedAt: Date?
     public var error: String?
     public var completionToken: String?
-    public var childRunID: UUID?             // set for a running/finished .workflow node
+    public var childRunID: UUID?             // the nested run a .workflow node launched (or attempted to)
 
     public init(nodeID: String, status: NodeRunStatus = .pending,
                 resolvedParams: ParamSet = ParamSet(), sessionIDs: [String] = [],

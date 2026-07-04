@@ -243,6 +243,11 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertEqual(manager.run(id: runID)?.status, .succeeded)
         XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "build")?.status, .succeeded)
         XCTAssertTrue(launcher.launches.contains { $0.nodeID == "ship" })
+
+        // The child's file satisfied build's declared `impl` output, and ship's prompt
+        // received the resolved artifact path (end-to-end data flow, not just control flow).
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "build")?.artifacts["impl"]?.hasSuffix("cspec.md"), true)
+        XCTAssertTrue(launcher.launches.first { $0.nodeID == "ship" }?.prompt.contains("cspec.md") ?? false)
     }
 
     func testNestedWorkflowNotFoundFailsParentNode() {

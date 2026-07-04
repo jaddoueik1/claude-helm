@@ -23,7 +23,8 @@ public final class WorkflowManager {
     private struct SessionInfo { let runID: UUID; let token: String; let projectRoot: URL }
     private var sessionInfo: [String: SessionInfo] = [:]
     private let workflowResolver: (String) -> WorkflowDocument?
-    private var subRunParent: [UUID: (parentRunID: UUID, parentNodeID: String)] = [:]
+    private struct SubRunLink { let parentRunID: UUID; let parentNodeID: String }
+    private var subRunParent: [UUID: SubRunLink] = [:]
 
     public init(launcher: SessionLauncher,
                 workflowResolver: @escaping (String) -> WorkflowDocument? = { _ in nil },
@@ -161,7 +162,7 @@ public final class WorkflowManager {
         guard let childDoc = workflowResolver(launch.workflowRef) else { return failParent() }
         let missing = childDoc.params.filter { $0.required && launch.inputs[$0.name] == nil }
         guard missing.isEmpty else { return failParent() }
-        subRunParent[launch.childRunID] = (parentRunID, launch.parentNodeID)
+        subRunParent[launch.childRunID] = SubRunLink(parentRunID: parentRunID, parentNodeID: launch.parentNodeID)
         startRun(document: childDoc, projectRoot: URL(fileURLWithPath: launch.workingDirectory),
                  inputs: launch.inputs, runID: launch.childRunID,
                  depth: launch.depth, chain: launch.chain)
@@ -172,6 +173,8 @@ public final class WorkflowManager {
         guard let run = run(id: runID),
               run.status == .succeeded || run.status == .failed || run.status == .cancelled,
               let parent = subRunParent[runID] else { return }
+        // Clear the link BEFORE recursing: interpret() tail-calls notifyParentIfTerminal again,
+        // so a cascading failure must not re-fire .subRunFinished for this same child.
         subRunParent[runID] = nil
         guard let parentEngine = engines[parent.parentRunID] else { return }
         interpret(parentEngine.handle(.subRunFinished(childRunID: runID, success: run.status == .succeeded)),
