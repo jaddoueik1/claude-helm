@@ -116,7 +116,29 @@ final class AppState {
             projectForPath: { [store] path in
                 store.spaces.flatMap(\.projects).first { $0.path == path }
             })
-        self.workflows = WorkflowManager(launcher: launcher)
+        // `WorkflowManager` stores its resolver as an immutable closure supplied at init, but
+        // the resolver needs to call back into `self` (via `resolveWorkflowDocument`) — which
+        // isn't safe to capture yet, since this very assignment is what completes `self`'s
+        // initialization (workflows is the last non-defaulted stored property). Route through a
+        // local `var` closure: it's captured by reference, so reassigning it below (once `self`
+        // is fully initialized, mirroring the `launcher.onLaunched` pattern just after) is
+        // visible to the copy already handed to `WorkflowManager`.
+        var resolveWorkflow: (String) -> WorkflowDocument? = { _ in nil }
+        self.workflows = WorkflowManager(
+            launcher: launcher,
+            workflowResolver: { resolveWorkflow($0) })
+        resolveWorkflow = { [weak self] name in
+            guard let self else { return nil }
+            // Nested runs share the parent's project root, so resolve the referenced
+            // workflow by name the same way a top-level run of that name would
+            // (project › space › global), then fall back to built-ins.
+            for project in self.workspace.spaces.flatMap(\.projects) {
+                if let doc = self.resolveWorkflowDocument(named: name, projectPath: project.path) {
+                    return doc
+                }
+            }
+            return BuiltInWorkflows.all[name].flatMap { try? WorkflowParser.parse(yaml: $0) }
+        }
         launcher.onLaunched = { [weak self] launch, nodeID in
             self?.recordWorkflowSession(launch: launch, nodeID: nodeID)
         }
