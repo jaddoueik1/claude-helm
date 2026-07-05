@@ -54,7 +54,7 @@ struct WorkflowRunView: View {
         let done = run.nodeRuns.filter { $0.status == .succeeded }.count
         return HStack(spacing: 12) {
             Text(run.workflowName).font(.headline).foregroundStyle(Theme.textPrimary)
-            Text(String(describing: run.status)).font(.caption).pill(WorkflowStatus.runColor(run.status))
+            Text(WorkflowStatus.runLabel(run.status)).font(.caption).pill(WorkflowStatus.runColor(run.status))
             Text("\(done) / \(run.nodeRuns.count) nodes").font(.caption)
                 .foregroundStyle(Theme.textSecondary).monospacedDigit()
             Spacer()

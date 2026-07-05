@@ -73,7 +73,7 @@ struct RunRow: View {
             StatusDot(color: WorkflowStatus.runColor(run.status), glow: run.status == .running)
             VStack(alignment: .leading, spacing: 2) {
                 Text(run.workflowName).font(.callout.weight(.medium)).foregroundStyle(Theme.textPrimary)
-                Text("\(run.nodeRuns.filter { $0.status == .succeeded }.count)/\(run.nodeRuns.count) · \(String(describing: run.status))")
+                Text("\(run.nodeRuns.filter { $0.status == .succeeded }.count)/\(run.nodeRuns.count) · \(WorkflowStatus.runLabel(run.status))")
                     .font(.caption2).foregroundStyle(Theme.textSecondary)
             }
         }

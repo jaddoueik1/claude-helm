@@ -36,6 +36,17 @@ enum WorkflowStatus {
         }
     }
 
+    static func runLabel(_ s: RunStatus) -> String {
+        switch s {
+        case .running: return "running"
+        case .paused: return "paused"
+        case .succeeded: return "done"
+        case .failed: return "failed"
+        case .cancelled: return "cancelled"
+        case .completedWithSkips: return "done · skips"
+        }
+    }
+
     static func badge(_ l: ParamLayer) -> String {
         switch l { case .node: return "·node"; case .workflow: return "·wf"; case .builtIn: return "·default" }
     }

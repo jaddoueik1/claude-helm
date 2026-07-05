@@ -210,13 +210,15 @@ public final class WorkflowManager {
     /// When a child run reaches a terminal state, report success/failure to the parent node.
     private func notifyParentIfTerminal(runID: UUID) {
         guard let run = run(id: runID),
-              run.status == .succeeded || run.status == .failed || run.status == .cancelled,
+              run.status == .succeeded || run.status == .failed
+                || run.status == .cancelled || run.status == .completedWithSkips,
               let parent = subRunParent[runID] else { return }
         // Clear the link BEFORE recursing: interpret() tail-calls notifyParentIfTerminal again,
         // so a cascading failure must not re-fire .subRunFinished for this same child.
         subRunParent[runID] = nil
         guard let parentEngine = engines[parent.parentRunID] else { return }
-        interpret(parentEngine.handle(.subRunFinished(childRunID: runID, success: run.status == .succeeded)),
+        let ok = run.status == .succeeded || run.status == .completedWithSkips
+        interpret(parentEngine.handle(.subRunFinished(childRunID: runID, success: ok)),
                   runID: parent.parentRunID)
     }
 

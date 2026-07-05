@@ -350,6 +350,26 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertEqual(manager.run(id: runID)?.status, .failed)
     }
 
+    func testNestedRunCompletedWithSkipsCompletesParent() {
+        // mid runs a .workflow node "step" that references a non-existent workflow with skip policy,
+        // so mid ends .completedWithSkips — which must still complete outer's "build" node.
+        let mid = WorkflowDocument(name: "mid", nodes: [
+            NodeDef(id: "step", type: .workflow, recipe: Recipe(),
+                    params: ParamSet(onFailure: .skip), workflowRef: "ghost", with: [:])])
+        let outer = WorkflowDocument(name: "outer", nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(), workflowRef: "mid", with: [:]),
+            NodeDef(id: "ship", needs: ["build"], recipe: Recipe(promptTemplate: "ship")),
+        ])
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher,
+                                      workflowResolver: { $0 == "mid" ? mid : nil })  // "ghost" → nil
+        let runID = manager.startRun(document: outer, projectRoot: root, inputs: [:])
+        let midID = manager.run(id: runID)!.nodeRun(id: "build")!.childRunID!
+        XCTAssertEqual(manager.run(id: midID)?.status, .completedWithSkips)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "build")?.status, .succeeded)
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "ship" })
+    }
+
     func testCancelParentCascadesThroughGrandchild() {
         let launcher = FakeSessionLauncher(projectRoot: root)
         let mid = WorkflowDocument(name: "mid", params: [RunInput(name: "topic", prompt: "?", required: true)],

@@ -142,7 +142,7 @@ struct WorkflowGraphCanvas: View {
                 Image(systemName: "arrow.turn.down.right").font(.caption2).foregroundStyle(Theme.textTertiary)
                 Text(cRun.workflowName).font(.caption.weight(.medium)).foregroundStyle(Theme.textSecondary)
                 Spacer()
-                Text(String(describing: cRun.status)).font(.caption2).foregroundStyle(Theme.textTertiary)
+                Text(WorkflowStatus.runLabel(cRun.status)).font(.caption2).foregroundStyle(Theme.textTertiary)
             }
             // Nested-node selection is LOCAL to the box for now: the shared NodeInspectorView resolves
             // ids against the parent run only, and child/parent node ids can collide. Full nested drill-in
