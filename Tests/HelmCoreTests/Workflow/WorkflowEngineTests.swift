@@ -289,4 +289,62 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertEqual(engine.run.status, .succeeded)
         XCTAssertTrue(last.contains { if case .finished(let ok) = $0 { ok } else { false } })
     }
+
+    private func wfFailDoc(_ policy: OnFailure) -> WorkflowDocument {
+        WorkflowDocument(name: "outer", nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(),
+                    params: ParamSet(onFailure: policy), workflowRef: "sub", with: [:]),
+        ])
+    }
+
+    func testRetryRelaunchesThenHalts() {
+        let engine = WorkflowEngine(document: wfFailDoc(.retry(2)), runID: UUID(),
+                                    projectRoot: root, inputs: [:])
+        let s1 = engine.start().compactMap { if case .startSubRun(let s) = $0 { s } else { nil } }.first!
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.attempts, 1)
+        // 1st failure → attempts 1 < 2 → relaunch (fresh sub-run)
+        let e2 = engine.handle(.subRunFinished(childRunID: s1.childRunID, success: false))
+        let s2 = e2.compactMap { if case .startSubRun(let s) = $0 { s } else { nil } }.first
+        XCTAssertNotNil(s2, "expected a relaunch")
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.attempts, 2)
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .running)
+        // 2nd failure → attempts 2, 2 < 2 false → halt
+        let e3 = engine.handle(.subRunFinished(childRunID: s2!.childRunID, success: false))
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .failed)
+        XCTAssertEqual(engine.run.status, .failed)
+        XCTAssertTrue(e3.contains { if case .nodeFailed = $0 { true } else { false } })
+    }
+
+    func testRetryThenSucceed() {
+        let engine = WorkflowEngine(document: wfFailDoc(.retry(2)), runID: UUID(),
+                                    projectRoot: root, inputs: [:])
+        let s1 = engine.start().compactMap { if case .startSubRun(let s) = $0 { s } else { nil } }.first!
+        let e2 = engine.handle(.subRunFinished(childRunID: s1.childRunID, success: false))
+        let s2 = e2.compactMap { if case .startSubRun(let s) = $0 { s } else { nil } }.first!
+        _ = engine.handle(.subRunFinished(childRunID: s2.childRunID, success: true))
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .succeeded)
+    }
+
+    func testSkipCascadesAndCompletesWithSkips() {
+        let doc = WorkflowDocument(name: "outer", nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(),
+                    params: ParamSet(onFailure: .skip), workflowRef: "sub", with: [:]),
+            NodeDef(id: "after", needs: ["build"], recipe: Recipe(promptTemplate: "x")),
+            NodeDef(id: "indep", recipe: Recipe(promptTemplate: "y")),
+        ])
+        let engine = WorkflowEngine(document: doc, runID: UUID(), projectRoot: root, inputs: [:])
+        let e1 = engine.start()
+        let sub = e1.compactMap { if case .startSubRun(let s) = $0 { s } else { nil } }.first!
+        let indep = e1.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        // build's sub-run fails with skip policy → build .skipped; "after" cascades; run still running (indep in flight)
+        _ = engine.handle(.subRunFinished(childRunID: sub.childRunID, success: false))
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .skipped)
+        XCTAssertEqual(engine.run.nodeRun(id: "after")?.status, .skipped)
+        XCTAssertEqual(engine.run.status, .running)
+        // indep completes → run finalizes .completedWithSkips
+        let e3 = engine.handle(.sessionCompleted(sessionID: indep.sessionID))
+        XCTAssertEqual(engine.run.nodeRun(id: "indep")?.status, .succeeded)
+        XCTAssertEqual(engine.run.status, .completedWithSkips)
+        XCTAssertTrue(e3.contains { if case .finished(let ok) = $0 { ok } else { false } })
+    }
 }

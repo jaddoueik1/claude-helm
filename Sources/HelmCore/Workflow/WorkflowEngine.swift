@@ -79,9 +79,12 @@ public final class WorkflowEngine {
             guard run.nodeRun(id: nodeID)?.status == .running else { return [] }
             childRunToNode[childRunID] = nil
             if success { return onCompleted(nodeID: nodeID) }
-            run.update(nodeID) { $0.status = .failed; $0.error = "nested workflow failed"; $0.endedAt = Date() }
-            run.status = .failed
-            return [.nodeFailed(nodeID: nodeID, reason: "nested workflow failed")]
+            guard let def = node(nodeID) else { return [] }
+            let resolved = run.nodeRun(id: nodeID)?.resolvedParams ?? ParamSet()
+            let effects = handleFailure(def, resolved: resolved, reason: "nested workflow failed")
+            // Skip left the run running with a newly-skipped node — advance to propagate + finalize.
+            // Halt set run.status = .failed (advance no-ops). Retry returns a fresh .startSubRun.
+            return run.status == .running ? effects + advance() : effects
         case .gateApproved(let nodeID):
             guard run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
             run.update(nodeID) { $0.status = .succeeded; $0.endedAt = Date() }
@@ -190,22 +193,44 @@ public final class WorkflowEngine {
                                    workingDirectory: projectRoot.path, completionToken: token))]
     }
 
+    /// A `.workflow` node's execution failed. Consult `onFailure`: retry relaunches up to n
+    /// attempts, skip marks the node `.skipped` (finalization happens in `advance()`), halt (or an
+    /// exhausted retry) fails the node and the run. NEVER calls `advance()` — see the design's
+    /// re-entrancy note: a guard failure runs inside `advance()`'s batch loop.
+    private func handleFailure(_ def: NodeDef, resolved: ParamSet, reason: String) -> [EngineEffect] {
+        let attempts = run.nodeRun(id: def.id)?.attempts ?? 0
+        switch resolved.onFailure ?? .halt {
+        case .retry(let n) where attempts < n:
+            return launchEffect(for: def)   // fresh attempt; launchEffect increments attempts
+        case .skip:
+            run.update(def.id) {
+                $0.status = .skipped; $0.error = reason
+                if $0.startedAt == nil { $0.startedAt = Date() }
+                $0.endedAt = Date()
+            }
+            return []
+        default:   // .halt, or .retry exhausted
+            run.update(def.id) {
+                $0.status = .failed; $0.error = reason
+                if $0.startedAt == nil { $0.startedAt = Date() }
+                $0.endedAt = Date()
+            }
+            run.status = .failed
+            return [.nodeFailed(nodeID: def.id, reason: reason)]
+        }
+    }
+
     /// A `.workflow` node starts a nested run instead of a session. Guards recursion
     /// (maxDepth + cycle) in the pure engine so the manager never has to.
     private func workflowEffect(for def: NodeDef, resolved: ParamSet) -> [EngineEffect] {
         let ref = def.workflowRef ?? ""
-        func fail(_ msg: String) -> [EngineEffect] {
-            run.update(def.id) {
-                $0.status = .failed; $0.error = msg
-                $0.startedAt = Date(); $0.endedAt = Date()
-                $0.attempts += 1; $0.resolvedParams = resolved
-            }
-            run.status = .failed
-            return [.nodeFailed(nodeID: def.id, reason: msg)]
-        }
         let maxDepth = resolved.maxDepth ?? 2
-        if depth + 1 > maxDepth { return fail("maxDepth \(maxDepth) exceeded") }
-        if chain.contains(ref) { return fail("workflow '\(ref)' would recurse (cycle)") }
+        if depth + 1 > maxDepth {
+            return handleFailure(def, resolved: resolved, reason: "maxDepth \(maxDepth) exceeded")
+        }
+        if chain.contains(ref) {
+            return handleFailure(def, resolved: resolved, reason: "workflow '\(ref)' would recurse (cycle)")
+        }
 
         let childRunID = childRunIDFactory()
         childRunToNode[childRunID] = def.id
