@@ -347,4 +347,31 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertEqual(engine.run.status, .completedWithSkips)
         XCTAssertTrue(e3.contains { if case .finished(let ok) = $0 { ok } else { false } })
     }
+
+    func testGuardFailureWithRetryHaltsWithoutRecursing() {
+        // A deterministic guard (maxDepth) failing under a retry policy must HALT, not recurse/crash.
+        let doc = WorkflowDocument(name: "outer", nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(),
+                    params: ParamSet(onFailure: .retry(3), maxDepth: 1), workflowRef: "sub", with: [:]),
+        ])
+        let engine = WorkflowEngine(document: doc, runID: UUID(), projectRoot: root,
+                                    inputs: [:], depth: 1, chain: ["root"])
+        let effects = engine.start()   // depth 1 + 1 > maxDepth 1 → guard fails
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .failed)
+        XCTAssertEqual(engine.run.status, .failed)
+        XCTAssertFalse(effects.contains { if case .startSubRun = $0 { true } else { false } })
+    }
+
+    func testGuardFailureWithSkipSkips() {
+        let doc = WorkflowDocument(name: "outer", nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(),
+                    params: ParamSet(onFailure: .skip, maxDepth: 1), workflowRef: "sub", with: [:]),
+        ])
+        let engine = WorkflowEngine(document: doc, runID: UUID(), projectRoot: root,
+                                    inputs: [:], depth: 1, chain: ["root"])
+        let effects = engine.start()
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .skipped)
+        XCTAssertEqual(engine.run.status, .completedWithSkips)   // sole node skipped
+        XCTAssertTrue(effects.contains { if case .finished(let ok) = $0 { ok } else { false } })
+    }
 }

@@ -197,11 +197,12 @@ public final class WorkflowEngine {
     /// attempts, skip marks the node `.skipped` (finalization happens in `advance()`), halt (or an
     /// exhausted retry) fails the node and the run. NEVER calls `advance()` — see the design's
     /// re-entrancy note: a guard failure runs inside `advance()`'s batch loop.
-    private func handleFailure(_ def: NodeDef, resolved: ParamSet, reason: String) -> [EngineEffect] {
+    private func handleFailure(_ def: NodeDef, resolved: ParamSet, reason: String,
+                              retryable: Bool = true) -> [EngineEffect] {
         let attempts = run.nodeRun(id: def.id)?.attempts ?? 0
         switch resolved.onFailure ?? .halt {
-        case .retry(let n) where attempts < n:
-            return launchEffect(for: def)   // fresh attempt; launchEffect increments attempts
+        case .retry(let n) where retryable && attempts < n:
+            return launchEffect(for: def)   // fresh attempt; workflowEffect increments attempts
         case .skip:
             run.update(def.id) {
                 $0.status = .skipped; $0.error = reason
@@ -209,7 +210,7 @@ public final class WorkflowEngine {
                 $0.endedAt = Date()
             }
             return []
-        default:   // .halt, or .retry exhausted
+        default:   // .halt, retry exhausted, or a non-retryable (deterministic-guard) failure
             run.update(def.id) {
                 $0.status = .failed; $0.error = reason
                 if $0.startedAt == nil { $0.startedAt = Date() }
@@ -224,12 +225,14 @@ public final class WorkflowEngine {
     /// (maxDepth + cycle) in the pure engine so the manager never has to.
     private func workflowEffect(for def: NodeDef, resolved: ParamSet) -> [EngineEffect] {
         let ref = def.workflowRef ?? ""
+        // Count every launch attempt (even one that trips a guard) so retry advances and terminates.
+        run.update(def.id) { $0.attempts += 1; $0.resolvedParams = resolved }
         let maxDepth = resolved.maxDepth ?? 2
         if depth + 1 > maxDepth {
-            return handleFailure(def, resolved: resolved, reason: "maxDepth \(maxDepth) exceeded")
+            return handleFailure(def, resolved: resolved, reason: "maxDepth \(maxDepth) exceeded", retryable: false)
         }
         if chain.contains(ref) {
-            return handleFailure(def, resolved: resolved, reason: "workflow '\(ref)' would recurse (cycle)")
+            return handleFailure(def, resolved: resolved, reason: "workflow '\(ref)' would recurse (cycle)", retryable: false)
         }
 
         let childRunID = childRunIDFactory()
@@ -238,8 +241,7 @@ public final class WorkflowEngine {
         var inputs: [String: String] = [:]
         for (key, template) in def.with { inputs[key] = applyVars(template, vars) }
         run.update(def.id) {
-            $0.status = .running; $0.startedAt = Date(); $0.attempts += 1
-            $0.resolvedParams = resolved; $0.childRunID = childRunID
+            $0.status = .running; $0.startedAt = Date(); $0.childRunID = childRunID
         }
         return [.startSubRun(SubRunLaunch(parentNodeID: def.id, childRunID: childRunID,
                                           workflowRef: ref, inputs: inputs,
