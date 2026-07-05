@@ -31,6 +31,7 @@ public enum GateKind: String, Codable, Sendable {
 }
 
 /// Failure policy for a node. Encodes as `"halt"` / `"skip"` or `{ "retry": N }`.
+/// `retry(n)` caps TOTAL launch attempts at n (the initial launch plus up to n−1 relaunches).
 public enum OnFailure: Codable, Sendable, Equatable {
     case halt
     case skip

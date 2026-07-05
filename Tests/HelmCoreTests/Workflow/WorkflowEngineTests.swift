@@ -308,6 +308,8 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertNotNil(s2, "expected a relaunch")
         XCTAssertEqual(engine.run.nodeRun(id: "build")?.attempts, 2)
         XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .running)
+        // The node's childRunID is repointed to the NEW attempt (supersedes the old one).
+        XCTAssertEqual(engine.run.nodeRun(id: "build")?.childRunID, s2!.childRunID)
         // 2nd failure → attempts 2, 2 < 2 false → halt
         let e3 = engine.handle(.subRunFinished(childRunID: s2!.childRunID, success: false))
         XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .failed)
@@ -346,6 +348,23 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertEqual(engine.run.nodeRun(id: "indep")?.status, .succeeded)
         XCTAssertEqual(engine.run.status, .completedWithSkips)
         XCTAssertTrue(e3.contains { if case .finished(let ok) = $0 { ok } else { false } })
+    }
+
+    func testSkipCascadeIsTransitive() {
+        // A skipped → B needs A → C needs B: both B and C cascade to .skipped (fixpoint, 2 hops).
+        let doc = WorkflowDocument(name: "outer", nodes: [
+            NodeDef(id: "a", type: .workflow, recipe: Recipe(),
+                    params: ParamSet(onFailure: .skip), workflowRef: "sub", with: [:]),
+            NodeDef(id: "b", needs: ["a"], recipe: Recipe(promptTemplate: "b")),
+            NodeDef(id: "c", needs: ["b"], recipe: Recipe(promptTemplate: "c")),
+        ])
+        let engine = WorkflowEngine(document: doc, runID: UUID(), projectRoot: root, inputs: [:])
+        let sub = engine.start().compactMap { if case .startSubRun(let s) = $0 { s } else { nil } }.first!
+        _ = engine.handle(.subRunFinished(childRunID: sub.childRunID, success: false))
+        XCTAssertEqual(engine.run.nodeRun(id: "a")?.status, .skipped)
+        XCTAssertEqual(engine.run.nodeRun(id: "b")?.status, .skipped)
+        XCTAssertEqual(engine.run.nodeRun(id: "c")?.status, .skipped)
+        XCTAssertEqual(engine.run.status, .completedWithSkips)
     }
 
     func testGuardFailureWithRetryHaltsWithoutRecursing() {
