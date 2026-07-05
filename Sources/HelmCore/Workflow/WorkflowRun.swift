@@ -1,7 +1,7 @@
 import Foundation
 
 public enum RunStatus: String, Codable, Sendable {
-    case running, paused, succeeded, failed, cancelled
+    case running, paused, succeeded, failed, cancelled, completedWithSkips
 }
 
 public enum NodeRunStatus: String, Codable, Sendable {

@@ -119,6 +119,7 @@ public final class WorkflowEngine {
         // A terminal run never advances again; a late completion for an orphaned
         // session (e.g. a sibling launched before a guard failure) is a no-op.
         guard run.status == .running || run.status == .paused else { return [] }
+        propagateSkips()
 
         let completed = Set(run.nodeRuns.filter { $0.status == .succeeded }.map(\.nodeID))
         let runnable: [NodeDef]
@@ -126,23 +127,52 @@ public final class WorkflowEngine {
         catch { run.status = .failed; return [.finished(success: false)] }
 
         let pending = runnable.filter { run.nodeRun(id: $0.id)?.status == .pending }
-        if pending.isEmpty {
-            if completed.count == document.nodes.count {
-                run.status = .succeeded
-                return [.finished(success: true)]
-            }
-            return []   // either paused at a gate, or running nodes still in flight
-        }
-
         var effects: [EngineEffect] = []
         for def in pending {
-            effects.append(launchEffect(for: def))
+            effects.append(contentsOf: launchEffect(for: def))
             if run.status == .failed { break }
         }
+        if run.status == .failed { return effects }
+        // A node just skipped in this batch cascades to its dependents; then finalize if done.
+        propagateSkips()
+        effects.append(contentsOf: finalizeIfDone())
         return effects
     }
 
-    private func launchEffect(for def: NodeDef) -> EngineEffect {
+    /// A still-pending node whose any dependency is `.skipped` becomes `.skipped`, to a fixpoint.
+    private func propagateSkips() {
+        var changed = true
+        while changed {
+            changed = false
+            let skipped = Set(run.nodeRuns.filter { $0.status == .skipped }.map(\.nodeID))
+            for def in document.nodes where run.nodeRun(id: def.id)?.status == .pending {
+                if def.needs.contains(where: { skipped.contains($0) }) {
+                    run.update(def.id) { $0.status = .skipped; $0.error = "upstream skipped"; $0.endedAt = Date() }
+                    changed = true
+                }
+            }
+        }
+    }
+
+    /// If no node is still active, finalize the run: any failure → `.failed`; else any skip →
+    /// `.completedWithSkips`; else `.succeeded`.
+    private func finalizeIfDone() -> [EngineEffect] {
+        let active = run.nodeRuns.contains {
+            $0.status == .pending || $0.status == .running
+                || $0.status == .blocked || $0.status == .awaitingGate
+        }
+        if active { return [] }
+        if run.nodeRuns.contains(where: { $0.status == .failed }) {
+            run.status = .failed; return [.finished(success: false)]
+        }
+        if run.nodeRuns.contains(where: { $0.status == .skipped }) {
+            run.status = .completedWithSkips; return [.finished(success: true)]
+        }
+        run.status = .succeeded
+        return [.finished(success: true)]
+    }
+
+    private func launchEffect(for def: NodeDef) -> [EngineEffect] {
         let resolved = resolver.resolve(layers: [def.params, document.defaults])
         if def.type == .workflow { return workflowEffect(for: def, resolved: resolved) }
         let sessionID = nextSessionID()
@@ -155,23 +185,23 @@ public final class WorkflowEngine {
             $0.sessionIDs.append(sessionID); $0.resolvedParams = resolved; $0.attempts += 1
             $0.completionToken = token
         }
-        return .launch(NodeLaunch(nodeID: def.id, sessionID: sessionID, prompt: prompt,
-                                  systemPrompt: systemPrompt, params: resolved,
-                                  workingDirectory: projectRoot.path, completionToken: token))
+        return [.launch(NodeLaunch(nodeID: def.id, sessionID: sessionID, prompt: prompt,
+                                   systemPrompt: systemPrompt, params: resolved,
+                                   workingDirectory: projectRoot.path, completionToken: token))]
     }
 
     /// A `.workflow` node starts a nested run instead of a session. Guards recursion
     /// (maxDepth + cycle) in the pure engine so the manager never has to.
-    private func workflowEffect(for def: NodeDef, resolved: ParamSet) -> EngineEffect {
+    private func workflowEffect(for def: NodeDef, resolved: ParamSet) -> [EngineEffect] {
         let ref = def.workflowRef ?? ""
-        func fail(_ msg: String) -> EngineEffect {
+        func fail(_ msg: String) -> [EngineEffect] {
             run.update(def.id) {
                 $0.status = .failed; $0.error = msg
                 $0.startedAt = Date(); $0.endedAt = Date()
                 $0.attempts += 1; $0.resolvedParams = resolved
             }
             run.status = .failed
-            return .nodeFailed(nodeID: def.id, reason: msg)
+            return [.nodeFailed(nodeID: def.id, reason: msg)]
         }
         let maxDepth = resolved.maxDepth ?? 2
         if depth + 1 > maxDepth { return fail("maxDepth \(maxDepth) exceeded") }
@@ -186,10 +216,10 @@ public final class WorkflowEngine {
             $0.status = .running; $0.startedAt = Date(); $0.attempts += 1
             $0.resolvedParams = resolved; $0.childRunID = childRunID
         }
-        return .startSubRun(SubRunLaunch(parentNodeID: def.id, childRunID: childRunID,
-                                         workflowRef: ref, inputs: inputs,
-                                         depth: depth + 1, chain: chain + [ref],
-                                         workingDirectory: projectRoot.path))
+        return [.startSubRun(SubRunLaunch(parentNodeID: def.id, childRunID: childRunID,
+                                          workflowRef: ref, inputs: inputs,
+                                          depth: depth + 1, chain: chain + [ref],
+                                          workingDirectory: projectRoot.path))]
     }
 
     /// Run inputs plus this node's resolved upstream artifact paths — the `{{var}}` values.

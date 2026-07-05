@@ -32,6 +32,7 @@ enum WorkflowStatus {
         case .succeeded: return Theme.running
         case .failed: return Theme.danger
         case .cancelled: return Theme.textTertiary
+        case .completedWithSkips: return Theme.warn
         }
     }
 

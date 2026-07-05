@@ -274,4 +274,19 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertEqual(engine.run.nodeRun(id: "build")?.status, .failed)
         XCTAssertEqual(engine.run.nodeRun(id: "other")?.status, .pending)
     }
+
+    func testAllSuccessRunStillFinalizesSucceeded() {
+        // The terminal-logic refactor must be behavior-preserving for the no-skip case.
+        let doc = WorkflowDocument(name: "lin", nodes: [
+            NodeDef(id: "a", recipe: Recipe(promptTemplate: "a")),
+            NodeDef(id: "b", needs: ["a"], recipe: Recipe(promptTemplate: "b")),
+        ])
+        let engine = WorkflowEngine(document: doc, runID: UUID(), projectRoot: root, inputs: [:])
+        let a = engine.start().compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        let afterA = engine.handle(.sessionCompleted(sessionID: a.sessionID))
+        let b = afterA.compactMap { if case .launch(let l) = $0 { l } else { nil } }.first!
+        let last = engine.handle(.sessionCompleted(sessionID: b.sessionID))
+        XCTAssertEqual(engine.run.status, .succeeded)
+        XCTAssertTrue(last.contains { if case .finished(let ok) = $0 { ok } else { false } })
+    }
 }
