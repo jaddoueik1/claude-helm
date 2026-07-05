@@ -39,13 +39,17 @@ Both `.workflow` failure sites route through one new method:
 private func handleFailure(_ def: NodeDef, resolved: ParamSet, reason: String) -> [EngineEffect]
 ```
 
-It reads the node's attempt count (`run.nodeRun(id: def.id)?.attempts ?? 0`) and switches on
-`resolved.onFailure ?? .halt`:
+It takes a `retryable: Bool = true` flag (deterministic guard failures pass `false`), reads the node's
+attempt count (`run.nodeRun(id: def.id)?.attempts ?? 0`), and switches on `resolved.onFailure ?? .halt`:
 
-- **`.retry(n)` with `attempts < n`** → `return launchEffect(for: def)` — a fresh attempt.
-  `launchEffect`/`workflowEffect` already increment `attempts` on (re)launch, so the counter advances.
-  For a `.workflow` node this re-runs `workflowEffect`, minting a fresh nested run (or re-hitting a
-  deterministic guard, which simply consumes another attempt).
+- **`.retry(n)` with `retryable && attempts < n`** → `return launchEffect(for: def)` — a fresh attempt.
+  `workflowEffect` bumps `attempts` (and sets `resolvedParams`) at its **top**, before the guards, so
+  every launch attempt — including one that trips a guard — advances the counter. For a `.workflow`
+  node a retry re-runs `workflowEffect`, minting a fresh nested run.
+  **Deterministic guards are non-retryable:** maxDepth/cycle failures pass `retryable: false`, so a
+  `retry` policy on such a guard falls through to halt rather than relaunching into the same
+  guaranteed-to-fail guard (which would recurse indefinitely — retrying a structural error is
+  pointless). Only the async nested-run failure (`.subRunFinished`) is retryable.
 - **`.skip`** → mark the node `.skipped` (`error = reason`, set `startedAt` if nil, `endedAt = now`)
   and return `[]`. **It does NOT call `advance()`** — see the re-entrancy note below. Skip
   propagation + finalization happen in `advance()` (batch path) or via an explicit `advance()` in the
@@ -125,8 +129,9 @@ skips get cascaded and the run finalized — no double-launch.
 `-> [EngineEffect]`:
 - `.session` path → `[.launch(NodeLaunch(...))]`.
 - `.workflow` success path → `[.startSubRun(SubRunLaunch(...))]`.
-- guard failure → `handleFailure(...)` (which returns `[]` for skip, `[.nodeFailed]` for halt, or a
-  recursive relaunch for retry).
+- guard failure → `handleFailure(..., retryable: false)` (returns `[]` for skip, `[.nodeFailed]` for
+  halt; a retry policy on a deterministic guard degrades to halt — no relaunch). `workflowEffect`
+  bumps `attempts`/`resolvedParams` at its top so a guard-halted node's state matches a launched one.
 
 `advance()`'s batch loop becomes:
 
@@ -187,8 +192,10 @@ status. Manual-verified (no snapshot infra), per Phase 1C convention.
   fallback no longer hides it and it may appear as a standalone row in top-level lists. Acceptable
   for the retry edge (n > 1 on a `.workflow` node whose nested run actually fails). Tracking an
   attempt-history list is deferred.
-- **Guard failures are deterministic:** `retry` on a maxDepth/cycle guard just consumes attempts then
-  halts (harmless); `skip` on a guard failure is meaningful ("if this nested workflow can't be
+- **Guard failures are deterministic and non-retryable:** a maxDepth/cycle guard failure passes
+  `retryable: false`, so a `retry` policy on it degrades straight to halt (retrying a structural error
+  would just re-fail — and, since the guard fails before a real launch, previously recursed
+  indefinitely). `skip` on a guard failure is still meaningful ("if this nested workflow can't be
   found/run, skip this branch").
 
 ## Testing
