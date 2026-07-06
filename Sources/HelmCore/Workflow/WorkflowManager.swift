@@ -115,8 +115,8 @@ public final class WorkflowManager {
 
     public func run(id: UUID) -> WorkflowRun? { runs.first { $0.id == id } }
 
-    /// The root of `runID`'s subtree (walk `subRunParent` up). Live links are intact for an
-    /// actively-executing run, which is the only time enforcement runs.
+    /// The root of `runID`'s subtree (walk `subRunParent` up). Enforcement calls this only for a run
+    /// whose engine is still live (see the guard in `interpret`), so its ancestor chain is intact.
     private func rootRunID(_ runID: UUID) -> UUID {
         var r = runID
         while let p = subRunParent[r]?.parentRunID { r = p }
@@ -168,12 +168,14 @@ public final class WorkflowManager {
         }
         for rid in subtree {
             guard let i = runs.firstIndex(where: { $0.id == rid }) else { continue }
+            let before = runs[i].status
             let terminal: [RunStatus] = [.succeeded, .failed, .cancelled, .completedWithSkips]
-            if rid == root { runs[i].status = .failed; runs[i].error = reason }
+            if rid == root || rid == breachRunID { runs[i].status = .failed; runs[i].error = reason }
             else if !terminal.contains(runs[i].status) { runs[i].status = .cancelled }
             subRunParent[rid] = nil
-            try? stores[rid]?.save(runs[i])
-            onRunChanged?(runs[i])
+            if runs[i].status != before {
+                try? stores[rid]?.save(runs[i]); onRunChanged?(runs[i])
+            }
         }
     }
 
@@ -181,10 +183,24 @@ public final class WorkflowManager {
     private func recomputeAgentBudgets() {
         for run in runs where !isSubRun(run.id) {
             agentCap[run.id] = documents[run.id]?.defaults.budget?.maxAgents
-            agentsLaunched[run.id] = subtreeRunIDs(run.id)
-                .compactMap { self.run(id: $0) }
-                .flatMap(\.nodeRuns).reduce(0) { $0 + $1.sessionIDs.count }
+            var visited = Set<UUID>()
+            agentsLaunched[run.id] = countSubtreeSessions(
+                run.id, projectRoot: Self.projectRoot(forRunDir: run.runDir), visited: &visited)
         }
+    }
+
+    /// Total sessions across a subtree, reading `run.json` for `childRunID`-referenced runs not held
+    /// in memory (a nested run that finished before relaunch isn't loaded but its agents still count).
+    private func countSubtreeSessions(_ rid: UUID, projectRoot: URL, visited: inout Set<UUID>) -> Int {
+        guard visited.insert(rid).inserted else { return 0 }
+        let r = run(id: rid)
+            ?? (try? RunStore(runDir: projectRoot.appendingPathComponent(".helm/runs/\(rid.uuidString)")).load())
+        guard let r else { return 0 }
+        var total = r.nodeRuns.reduce(0) { $0 + $1.sessionIDs.count }
+        for child in r.nodeRuns.compactMap(\.childRunID) {
+            total += countSubtreeSessions(child, projectRoot: projectRoot, visited: &visited)
+        }
+        return total
     }
 
     /// True when `runID` is a nested run (has a live parent link, or — after relaunch —
@@ -253,6 +269,9 @@ public final class WorkflowManager {
 
     private func interpret(_ effects: [EngineEffect], runID: UUID) {
         for effect in effects {
+            // A nested budget breach can tear this run's subtree down mid-batch (dropping our engine).
+            // Stop then — a later sibling effect would mis-resolve its root and slip past the cap.
+            guard engines[runID] != nil else { return }
             switch effect {
             case .launch(let nodeLaunch):
                 let root = rootRunID(runID)

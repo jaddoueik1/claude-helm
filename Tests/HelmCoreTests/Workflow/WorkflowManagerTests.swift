@@ -447,7 +447,7 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertEqual(launcher.launches.count, 2)
         XCTAssertEqual(manager.run(id: runID)?.status, .failed)
         let childID = manager.run(id: runID)!.nodeRun(id: "build")!.childRunID!
-        XCTAssertEqual(manager.run(id: childID)?.status, .cancelled)
+        XCTAssertEqual(manager.run(id: childID)?.status, .failed)
     }
 
     func testRehydrateRederivesAgentBudgetAndEnforces() {
@@ -474,5 +474,47 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertEqual(manager.run(id: runID)?.status, .failed)
         XCTAssertEqual(manager.run(id: runID)?.error, "budget exceeded: maxAgents 2")
         XCTAssertFalse(launcher.launches.contains { $0.nodeID == "c" })
+    }
+
+    func testBudgetHaltStopsSiblingLaunchAfterNestedBreach() {
+        let grand = WorkflowDocument(name: "grand", nodes: [
+            NodeDef(id: "g1", recipe: Recipe(promptTemplate: "g1")),
+            NodeDef(id: "g2", recipe: Recipe(promptTemplate: "g2")),
+        ])
+        let mid = WorkflowDocument(name: "mid", nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(), workflowRef: "grand", with: [:]),
+            NodeDef(id: "other", recipe: Recipe(promptTemplate: "other")),
+        ])
+        let outer = WorkflowDocument(name: "outer", defaults: ParamSet(budget: Budget(maxAgents: 1)), nodes: [
+            NodeDef(id: "top", type: .workflow, recipe: Recipe(), workflowRef: "mid", with: [:]),
+        ])
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher, workflowResolver: {
+            switch $0 { case "mid": return mid; case "grand": return grand; default: return nil }
+        })
+        let runID = manager.startRun(document: outer, projectRoot: root, inputs: [:])
+        XCTAssertEqual(launcher.launches.map(\.nodeID), ["g1"])   // g2 breaches; "other" must NOT launch
+        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
+    }
+
+    func testRehydrateCountsAgentsFromFinishedNestedChildOnDisk() throws {
+        let runID = UUID(); let childID = UUID()
+        let childDir = root.appendingPathComponent(".helm/runs/\(childID.uuidString)").path
+        try FileManager.default.createDirectory(at: URL(fileURLWithPath: childDir), withIntermediateDirectories: true)
+        let childRun = WorkflowRun(id: childID, workflowName: "sub", workflowVersion: 1, runDir: childDir,
+            inputs: [:], status: .succeeded,
+            nodeRuns: [NodeRun(nodeID: "c1", status: .succeeded, sessionIDs: ["g1"]),
+                       NodeRun(nodeID: "c2", status: .succeeded, sessionIDs: ["g2"])])
+        try RunStore(runDir: URL(fileURLWithPath: childDir)).save(childRun)
+        let doc = WorkflowDocument(name: "outer", defaults: ParamSet(budget: Budget(maxAgents: 5)), nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(), workflowRef: "sub", with: [:]),
+        ])
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let parentDir = root.appendingPathComponent(".helm/runs/\(runID.uuidString)").path
+        let parentRun = WorkflowRun(id: runID, workflowName: "outer", workflowVersion: 1, runDir: parentDir,
+            inputs: [:], status: .running,
+            nodeRuns: [NodeRun(nodeID: "build", status: .running, attempts: 1, startedAt: Date(), childRunID: childID)])
+        manager.rehydrate(run: parentRun, document: doc)
+        XCTAssertEqual(manager.agentUsage(runID).used, 2)   // finished on-disk child's 2 sessions counted
     }
 }
