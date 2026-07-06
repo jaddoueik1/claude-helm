@@ -8,6 +8,7 @@ struct WorkflowRunView: View {
     let runID: UUID
     @State private var selected: String?
     @State private var subtreeTokens = 0
+    private let tokenTimer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
     private var run: WorkflowRun? { app.workflows.run(id: runID) }
     private var document: WorkflowDocument? { app.workflows.document(for: runID) }
@@ -46,9 +47,7 @@ struct WorkflowRunView: View {
     }
 
     private func projectID(_ run: WorkflowRun) -> UUID {
-        app.workspace.spaces.flatMap(\.projects)
-            .first { run.runDir.hasPrefix($0.path + "/.helm/runs/") }?.id
-            ?? AppState.assistantID
+        project(run)?.id ?? AppState.assistantID
     }
 
     private func project(_ run: WorkflowRun) -> Project? {
@@ -109,8 +108,10 @@ struct WorkflowRunView: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
         .background(Theme.surface)
-        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
-            subtreeTokens = computeSubtreeTokens(run)
+        .onReceive(tokenTimer) { _ in
+            if run.status == .running || run.status == .paused {
+                subtreeTokens = computeSubtreeTokens(run)
+            }
         }
         .onAppear { subtreeTokens = computeSubtreeTokens(run) }
     }
