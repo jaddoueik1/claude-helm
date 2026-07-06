@@ -389,4 +389,90 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertEqual(manager.run(id: midID)?.status, .cancelled)   // child cascaded
         XCTAssertEqual(manager.run(id: subID)?.status, .cancelled)   // grandchild cascaded
     }
+
+    func testBudgetHaltsWhenMaxAgentsExceeded() {
+        let doc = WorkflowDocument(name: "w", defaults: ParamSet(budget: Budget(maxAgents: 2)), nodes: [
+            NodeDef(id: "a", recipe: Recipe(promptTemplate: "a")),
+            NodeDef(id: "b", recipe: Recipe(promptTemplate: "b")),
+            NodeDef(id: "c", recipe: Recipe(promptTemplate: "c")),
+        ])
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc, projectRoot: root, inputs: [:])
+        XCTAssertEqual(launcher.launches.count, 2)
+        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
+        XCTAssertEqual(manager.run(id: runID)?.error, "budget exceeded: maxAgents 2")
+    }
+
+    func testUnlimitedWhenNoCap() {
+        let doc = WorkflowDocument(name: "w", nodes: [
+            NodeDef(id: "a", recipe: Recipe(promptTemplate: "a")),
+            NodeDef(id: "b", recipe: Recipe(promptTemplate: "b")),
+            NodeDef(id: "c", recipe: Recipe(promptTemplate: "c")),
+        ])
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc, projectRoot: root, inputs: [:])
+        XCTAssertEqual(launcher.launches.count, 3)
+        XCTAssertNil(manager.agentUsage(runID).cap)
+    }
+
+    func testWithinBudgetSucceedsAndReportsUsage() {
+        let doc = WorkflowDocument(name: "w", defaults: ParamSet(budget: Budget(maxAgents: 5)), nodes: [
+            NodeDef(id: "a", recipe: Recipe(promptTemplate: "a"), outputs: ["o": "a.md"]),
+            NodeDef(id: "b", needs: ["a"], recipe: Recipe(promptTemplate: "b"), outputs: ["o": "b.md"]),
+        ])
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        launcher.artifactsToWrite = ["a": ["a.md"], "b": ["b.md"]]
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: doc, projectRoot: root, inputs: [:])
+        drainCompletions(manager, launcher)
+        XCTAssertEqual(manager.run(id: runID)?.status, .succeeded)
+        XCTAssertEqual(manager.agentUsage(runID).used, 2)
+        XCTAssertEqual(manager.agentUsage(runID).cap, 5)
+    }
+
+    func testNestedAgentsCountTowardRootCap() {
+        let child = WorkflowDocument(name: "sub", nodes: [
+            NodeDef(id: "c1", recipe: Recipe(promptTemplate: "c1")),
+            NodeDef(id: "c2", recipe: Recipe(promptTemplate: "c2")),
+            NodeDef(id: "c3", recipe: Recipe(promptTemplate: "c3")),
+        ])
+        let parent = WorkflowDocument(name: "outer", defaults: ParamSet(budget: Budget(maxAgents: 2)), nodes: [
+            NodeDef(id: "build", type: .workflow, recipe: Recipe(), workflowRef: "sub", with: [:]),
+        ])
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher, workflowResolver: { $0 == "sub" ? child : nil })
+        let runID = manager.startRun(document: parent, projectRoot: root, inputs: [:])
+        XCTAssertEqual(launcher.launches.count, 2)
+        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
+        let childID = manager.run(id: runID)!.nodeRun(id: "build")!.childRunID!
+        XCTAssertEqual(manager.run(id: childID)?.status, .cancelled)
+    }
+
+    func testRehydrateRederivesAgentBudgetAndEnforces() {
+        let doc = WorkflowDocument(name: "w", defaults: ParamSet(budget: Budget(maxAgents: 2)), nodes: [
+            NodeDef(id: "a", recipe: Recipe(promptTemplate: "a")),
+            NodeDef(id: "b", needs: ["a"], recipe: Recipe(promptTemplate: "b")),
+            NodeDef(id: "c", needs: ["b"], recipe: Recipe(promptTemplate: "c")),
+        ])
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = UUID()
+        let persisted = WorkflowRun(
+            id: runID, workflowName: "w", workflowVersion: 1,
+            runDir: root.appendingPathComponent(".helm/runs/\(runID.uuidString)").path,
+            inputs: [:], status: .running,
+            nodeRuns: [
+                NodeRun(nodeID: "a", status: .succeeded, sessionIDs: ["sa"]),
+                NodeRun(nodeID: "b", status: .running, sessionIDs: ["sb"], completionToken: "TB"),
+                NodeRun(nodeID: "c", status: .pending),
+            ])
+        manager.rehydrate(run: persisted, document: doc)
+        XCTAssertEqual(manager.agentUsage(runID).used, 2)
+        manager.completeByToken("TB")
+        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
+        XCTAssertEqual(manager.run(id: runID)?.error, "budget exceeded: maxAgents 2")
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "c" })
+    }
 }

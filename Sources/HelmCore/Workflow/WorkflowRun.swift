@@ -45,13 +45,14 @@ public struct WorkflowRun: Codable, Sendable, Equatable, Identifiable {
     public var status: RunStatus
     public var nodeRuns: [NodeRun]
     public var startedAt: Date
+    public var error: String?            // run-level failure reason (e.g. budget exceeded)
 
     public init(id: UUID, workflowName: String, workflowVersion: Int, runDir: String,
                 inputs: [String: String], status: RunStatus = .running,
-                nodeRuns: [NodeRun] = [], startedAt: Date = Date()) {
+                nodeRuns: [NodeRun] = [], startedAt: Date = Date(), error: String? = nil) {
         self.id = id; self.workflowName = workflowName; self.workflowVersion = workflowVersion
         self.runDir = runDir; self.inputs = inputs; self.status = status
-        self.nodeRuns = nodeRuns; self.startedAt = startedAt
+        self.nodeRuns = nodeRuns; self.startedAt = startedAt; self.error = error
     }
 
     public func nodeRun(id: String) -> NodeRun? { nodeRuns.first { $0.nodeID == id } }

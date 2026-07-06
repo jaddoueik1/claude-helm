@@ -25,6 +25,8 @@ public final class WorkflowManager {
     private let workflowResolver: (String) -> WorkflowDocument?
     private struct SubRunLink { let parentRunID: UUID; let parentNodeID: String }
     private var subRunParent: [UUID: SubRunLink] = [:]
+    private var agentCap: [UUID: Int] = [:]         // root run id → maxAgents cap
+    private var agentsLaunched: [UUID: Int] = [:]   // root run id → sessions launched in the subtree
 
     public init(launcher: SessionLauncher,
                 workflowResolver: @escaping (String) -> WorkflowDocument? = { _ in nil },
@@ -47,6 +49,10 @@ public final class WorkflowManager {
         engines[runID] = engine
         documents[runID] = document
         stores[runID] = RunStore(runDir: URL(fileURLWithPath: engine.run.runDir))
+        if depth == 0 {
+            agentCap[runID] = document.defaults.budget?.maxAgents
+            agentsLaunched[runID] = 0
+        }
         interpret(engine.start(), runID: runID)
         return runID
     }
@@ -71,6 +77,7 @@ public final class WorkflowManager {
                                                  projectRoot: projectRoot)
         }
         relinkSubRuns()
+        recomputeAgentBudgets()
         onRunChanged?(run)
     }
 
@@ -107,6 +114,78 @@ public final class WorkflowManager {
     }
 
     public func run(id: UUID) -> WorkflowRun? { runs.first { $0.id == id } }
+
+    /// The root of `runID`'s subtree (walk `subRunParent` up). Live links are intact for an
+    /// actively-executing run, which is the only time enforcement runs.
+    private func rootRunID(_ runID: UUID) -> UUID {
+        var r = runID
+        while let p = subRunParent[r]?.parentRunID { r = p }
+        return r
+    }
+
+    /// A root run plus every descendant. Walks BOTH the live `subRunParent` links (accurate during an
+    /// active launch, before the parent's `childRunID` has been synced into `runs[]`) AND each run's
+    /// persisted `NodeRun.childRunID` (survives completion — includes finished nested runs for the meter).
+    public func subtreeRunIDs(_ rootID: UUID) -> [UUID] {
+        var result = [rootID]
+        var frontier = [rootID]
+        while let rid = frontier.popLast() {
+            var kids = subRunParent.filter { $0.value.parentRunID == rid }.map(\.key)
+            if let r = run(id: rid) { kids += r.nodeRuns.compactMap(\.childRunID) }
+            for child in Set(kids) where run(id: child) != nil && !result.contains(child) {
+                result.append(child); frontier.append(child)
+            }
+        }
+        return result
+    }
+
+    /// Live agent usage for a root run's subtree: sessions launched vs the cap (`nil` = no cap).
+    public func agentUsage(_ rootID: UUID) -> (used: Int, cap: Int?) {
+        (agentsLaunched[rootID] ?? 0, agentCap[rootID])
+    }
+
+    /// Budget breach: tear down the whole subtree. The breaching node + the root run get `reason`;
+    /// other in-flight descendants are cancelled. Bypasses `onFailure` (unconditional stop).
+    private func haltSubtreeForBudget(root: UUID, breachRunID: UUID, nodeID: String, reason: String) {
+        // Capture current engine state into runs[] for the breaching run AND every ancestor up to
+        // the root. For a nested breach, the root (and any intermediate parent) is still mid-way
+        // through its OWN `interpret()` call further up the stack — it hasn't reached its own
+        // `sync()` yet, so it may not be in `runs[]` at all. Without this, the loop below can't find
+        // it to mark it `.failed`.
+        var rid = breachRunID
+        sync(runID: rid)
+        while rid != root, let parent = subRunParent[rid]?.parentRunID {
+            rid = parent
+            sync(runID: rid)
+        }
+        let subtree = subtreeRunIDs(root)
+        for rid in subtree { engines[rid] = nil }
+        if let i = runs.firstIndex(where: { $0.id == breachRunID }),
+           let j = runs[i].nodeRuns.firstIndex(where: { $0.nodeID == nodeID }) {
+            runs[i].nodeRuns[j].status = .failed
+            runs[i].nodeRuns[j].error = reason
+            runs[i].nodeRuns[j].endedAt = Date()
+        }
+        for rid in subtree {
+            guard let i = runs.firstIndex(where: { $0.id == rid }) else { continue }
+            let terminal: [RunStatus] = [.succeeded, .failed, .cancelled, .completedWithSkips]
+            if rid == root { runs[i].status = .failed; runs[i].error = reason }
+            else if !terminal.contains(runs[i].status) { runs[i].status = .cancelled }
+            subRunParent[rid] = nil
+            try? stores[rid]?.save(runs[i])
+            onRunChanged?(runs[i])
+        }
+    }
+
+    /// After rehydration, re-derive each root's cap + launched-count from persisted state.
+    private func recomputeAgentBudgets() {
+        for run in runs where !isSubRun(run.id) {
+            agentCap[run.id] = documents[run.id]?.defaults.budget?.maxAgents
+            agentsLaunched[run.id] = subtreeRunIDs(run.id)
+                .compactMap { self.run(id: $0) }
+                .flatMap(\.nodeRuns).reduce(0) { $0 + $1.sessionIDs.count }
+        }
+    }
 
     /// True when `runID` is a nested run (has a live parent link, or — after relaunch —
     /// some parent node references it via `childRunID`). Used to keep sub-runs out of the
@@ -176,6 +255,14 @@ public final class WorkflowManager {
         for effect in effects {
             switch effect {
             case .launch(let nodeLaunch):
+                let root = rootRunID(runID)
+                if let cap = agentCap[root], (agentsLaunched[root] ?? 0) >= cap {
+                    haltSubtreeForBudget(root: root, breachRunID: runID,
+                                         nodeID: nodeLaunch.nodeID,
+                                         reason: "budget exceeded: maxAgents \(cap)")
+                    return   // subtree torn down; stop processing this batch
+                }
+                agentsLaunched[root, default: 0] += 1
                 sessionInfo[nodeLaunch.sessionID] = SessionInfo(
                     runID: runID, token: nodeLaunch.completionToken,
                     projectRoot: URL(fileURLWithPath: nodeLaunch.workingDirectory))
