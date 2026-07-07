@@ -324,9 +324,15 @@ public final class WorkflowManager {
     /// child, then gate it (`.teamProposed`). A parse error or a cycle routes back through `onFailure`.
     private func proposeTeam(runID: UUID, nodeID: String, path: String, depth: Int, chain: [String]) {
         guard let engine = engines[runID] else { return }
+        let yaml: String
+        do {
+            yaml = try String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8)
+        } catch {
+            interpret(engine.handle(.teamInvalid(nodeID: nodeID, reason: "team file not found at \(path)")), runID: runID)
+            return
+        }
         let childDoc: WorkflowDocument
         do {
-            let yaml = try String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8)
             childDoc = try WorkflowParser.parse(yaml: yaml)
         } catch {
             interpret(engine.handle(.teamInvalid(nodeID: nodeID, reason: "invalid team: \(error)")), runID: runID)

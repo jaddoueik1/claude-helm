@@ -613,4 +613,49 @@ final class WorkflowManagerTests: XCTestCase {
         manager.approveGate(runID: runID, nodeID: "orch")
         XCTAssertTrue(launcher.launches.contains { $0.nodeID == "worker" })
     }
+
+    func testOrchestratorTeamCompletionSucceedsNode() throws {
+        // Full happy path: approve → the team's worker completes → orchestrator node + root succeed.
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: orchDoc(), projectRoot: root, inputs: [:])
+        try writeTeam(manager, runID, node: "orch", yaml: "name: team\nnodes:\n  - id: worker\n    recipe: { prompt: go }\n")
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        manager.approveGate(runID: runID, nodeID: "orch")
+        let childID = manager.run(id: runID)!.nodeRun(id: "orch")!.childRunID!
+        let workerToken = manager.run(id: childID)!.nodeRun(id: "worker")!.completionToken!
+        manager.completeByToken(workerToken)
+        XCTAssertEqual(manager.run(id: childID)?.status, .succeeded)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .succeeded)
+        XCTAssertEqual(manager.run(id: runID)?.status, .succeeded)
+    }
+
+    func testOrchestratorTeamCycleFails() throws {
+        // The team names "root" (the same workflow already in the chain) → cycle → teamInvalid → fail.
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let runID = manager.startRun(document: orchDoc(), projectRoot: root, inputs: [:])
+        try writeTeam(manager, runID, node: "orch", yaml: "name: root\nnodes:\n  - id: worker\n    recipe: { prompt: go }\n")
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .failed)
+        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
+    }
+
+    func testApproveWithMissingPreviewFailsNode() throws {
+        // Rehydrate a gated orchestrator whose team file is GONE → no preview rebuilt → approve fails
+        // the node cleanly (routes through onFailure), rather than stranding it .awaitingGate.
+        let runID = UUID(); let childID = UUID()
+        let orchRunDir = root.appendingPathComponent(".helm/runs/\(runID.uuidString)").path
+        try FileManager.default.createDirectory(atPath: orchRunDir, withIntermediateDirectories: true)
+        // (no team-orch.yaml written)
+        let persisted = WorkflowRun(
+            id: runID, workflowName: "root", workflowVersion: 1, runDir: orchRunDir,
+            inputs: [:], status: .paused,
+            nodeRuns: [NodeRun(nodeID: "orch", status: .awaitingGate, sessionIDs: ["s1"],
+                               attempts: 1, startedAt: Date(), completionToken: "T", childRunID: childID)])
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        manager.rehydrate(run: persisted, document: orchDoc())
+        XCTAssertNil(manager.run(id: childID))   // preview not rebuilt (file missing)
+        manager.approveGate(runID: runID, nodeID: "orch")
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .failed)
+    }
 }
