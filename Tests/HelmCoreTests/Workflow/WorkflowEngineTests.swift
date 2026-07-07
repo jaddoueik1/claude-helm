@@ -147,6 +147,42 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertFalse(effects.contains { if case .proposeTeam = $0 { return true }; return false })
     }
 
+    func testOrchestratorIgnoresAuthoredManualGate() {
+        let doc = WorkflowDocument(name: "root", nodes: [
+            NodeDef(id: "orch", type: .orchestrator, recipe: Recipe(promptTemplate: "plan it"), gate: .manual),
+        ])
+        let engine = WorkflowEngine(document: doc, runID: UUID(), projectRoot: root,
+                                    inputs: [:], sessionIDFactory: { "s1" })
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        let childID = UUID()
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: childID))
+        _ = engine.handle(.gateApproved(nodeID: "orch"))
+        let effects = engine.handle(.subRunFinished(childRunID: childID, success: true))
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .succeeded)   // NOT a second .awaitingGate
+        XCTAssertEqual(engine.run.status, .succeeded)
+        XCTAssertTrue(effects.contains(.finished(success: true)))
+    }
+
+    func testOrchestratorRetryAfterChildFailureResetsChildRunIDAndReplans() {
+        let doc = WorkflowDocument(name: "root", defaults: ParamSet(onFailure: .retry(2)), nodes: [
+            NodeDef(id: "orch", type: .orchestrator, recipe: Recipe(promptTemplate: "plan it")),
+        ])
+        let engine = WorkflowEngine(document: doc, runID: UUID(), projectRoot: root,
+                                    inputs: [:], sessionIDFactory: { "s1" })
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        let childID = UUID()
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: childID))
+        _ = engine.handle(.gateApproved(nodeID: "orch"))
+        // child team fails → attempts 1 < 2 → relaunch, which must reset childRunID to nil
+        let effects = engine.handle(.subRunFinished(childRunID: childID, success: false))
+        XCTAssertNil(engine.run.nodeRun(id: "orch")?.childRunID)
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .running)
+        guard case .launch(let l)? = effects.first else { return XCTFail("expected relaunch .launch") }
+        // the relaunched session completes → must RE-PROPOSE (childRunID was reset), not succeed
+        let effects2 = engine.handle(.sessionCompleted(sessionID: l.sessionID))
+        XCTAssertTrue(effects2.contains { if case .proposeTeam = $0 { return true }; return false })
+    }
+
     func testFullRunSucceedsAndSubstitutesArtifactPath() {
         let launcher = FakeSessionLauncher(projectRoot: root)
         launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]

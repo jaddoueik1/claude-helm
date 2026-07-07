@@ -42,6 +42,8 @@ public struct SubRunLaunch: Sendable, Equatable {
 public enum EngineEffect: Sendable, Equatable {
     case launch(NodeLaunch)
     case startSubRun(SubRunLaunch)
+    /// `depth`/`chain` are the ORCHESTRATOR's OWN (unincremented); the manager adds 1 / appends the
+    /// team name when it starts the child — unlike `.startSubRun`, which carries the child's values.
     case proposeTeam(nodeID: String, path: String, depth: Int, chain: [String])
     case startProposedRun(nodeID: String, childRunID: UUID, depth: Int, chain: [String])
     case awaitGate(nodeID: String)

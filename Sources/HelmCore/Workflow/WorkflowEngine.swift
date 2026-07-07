@@ -94,6 +94,8 @@ public final class WorkflowEngine {
             guard let def = node(nodeID), run.nodeRun(id: nodeID)?.status == .running else { return [] }
             let resolved = run.nodeRun(id: nodeID)?.resolvedParams ?? ParamSet()
             let effects = handleFailure(def, resolved: resolved, reason: reason)
+            // Skip → advance to propagate + finalize; halt → run already .failed (advance no-ops);
+            // retry → a fresh .launch (re-run the orchestrator session).
             return run.status == .running ? effects + advance() : effects
         case .gateApproved(let nodeID):
             guard run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
@@ -123,15 +125,20 @@ public final class WorkflowEngine {
         guard let def = node(nodeID) else { return [] }
         let started = run.nodeRun(id: nodeID)?.startedAt ?? run.startedAt
         run.update(nodeID) { $0.artifacts = artifacts.resolveAvailableOutputs(def.outputs, since: started) }
-        // An orchestrator's SESSION completing (child not yet started) proposes a team rather than
-        // succeeding. When its approved child later finishes (childRunID set), fall through to succeed.
-        if def.type == .orchestrator && run.nodeRun(id: nodeID)?.childRunID == nil {
-            let resolved = run.nodeRun(id: nodeID)?.resolvedParams ?? ParamSet()
-            let maxDepth = resolved.maxDepth ?? 2
-            if depth + 1 > maxDepth {
-                return handleFailure(def, resolved: resolved, reason: "maxDepth \(maxDepth) exceeded", retryable: false)
+        if def.type == .orchestrator {
+            // The orchestrator owns its own completion: its SESSION finishing (childRunID nil) proposes
+            // a team; its approved child team finishing (childRunID set) succeeds the node. Never fall
+            // through to the generic gate below — an authored `gate:` on an orchestrator is ignored.
+            if run.nodeRun(id: nodeID)?.childRunID == nil {
+                let resolved = run.nodeRun(id: nodeID)?.resolvedParams ?? ParamSet()
+                let maxDepth = resolved.maxDepth ?? 2
+                if depth + 1 > maxDepth {
+                    return handleFailure(def, resolved: resolved, reason: "maxDepth \(maxDepth) exceeded", retryable: false)
+                }
+                return [.proposeTeam(nodeID: nodeID, path: teamPath(nodeID), depth: depth, chain: chain)]
             }
-            return [.proposeTeam(nodeID: nodeID, path: teamPath(nodeID), depth: depth, chain: chain)]
+            run.update(nodeID) { $0.status = .succeeded; $0.endedAt = Date() }
+            return advance()
         }
         if def.gate == .manual {
             run.update(nodeID) { $0.status = .awaitingGate }
