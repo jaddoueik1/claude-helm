@@ -33,7 +33,8 @@ struct WorkflowGraphCanvas: View {
     /// nested run has started and whose definition is resolvable. `nil` otherwise —
     /// including for a `.workflow` node that hasn't launched its child yet.
     private func nestedGraph(for node: NodeDef, _ nr: NodeRun) -> (run: WorkflowRun, nodes: [NodeDef])? {
-        guard node.type == .workflow, let childID = nr.childRunID,
+        guard node.type == .workflow || node.type == .orchestrator,
+              let childID = nr.childRunID,
               let cRun = childRun(childID), let cNodes = childNodes(childID), !cNodes.isEmpty
         else { return nil }
         return (cRun, cNodes)
