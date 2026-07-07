@@ -20,7 +20,8 @@ public enum WorkflowValidator {
             if !ids.insert(node.id).inserted {
                 errors.append(.validation("duplicate node id: \(node.id)"))
             }
-            if node.type == .session && node.recipe.skill == nil && node.recipe.promptTemplate == nil {
+            if (node.type == .session || node.type == .orchestrator)
+                && node.recipe.skill == nil && node.recipe.promptTemplate == nil {
                 errors.append(.validation("node \(node.id) needs a skill or prompt"))
             }
         }
@@ -37,9 +38,6 @@ public enum WorkflowValidator {
             uniquingKeysWith: { first, _ in first }
         )
         for node in doc.nodes where !node.id.isEmpty {
-            if node.type == .orchestrator {
-                errors.append(.validation("node \(node.id): node type '\(node.type.rawValue)' is not supported in this version"))
-            }
             if node.type == .workflow && (node.workflowRef ?? "").isEmpty {
                 errors.append(.validation("node \(node.id): a workflow node needs a 'workflow' name"))
             }

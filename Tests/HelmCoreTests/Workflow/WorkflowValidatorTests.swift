@@ -53,11 +53,12 @@ final class WorkflowValidatorTests: XCTestCase {
         XCTAssertTrue(errs.contains(.validation("node b input 'spec' binds to unknown output: a.wrong")))
     }
 
-    func testUnsupportedTypeAndGateReported() {
+    func testUnsupportedGateReported() {
+        // `.orchestrator` is now a supported node type (given a recipe); only the
+        // 'conditional' gate remains unsupported in this version.
         let errs = WorkflowValidator.validate(doc([
             NodeDef(id: "a", type: .orchestrator, recipe: Recipe(promptTemplate: "x"), gate: .conditional)
         ]))
-        XCTAssertTrue(errs.contains(.validation("node a: node type 'orchestrator' is not supported in this version")))
         XCTAssertTrue(errs.contains(.validation("node a: 'conditional' gate is not supported in this version")))
     }
 
@@ -91,11 +92,17 @@ final class WorkflowValidatorTests: XCTestCase {
             .contains(.validation("node build needs a skill or prompt")))
     }
 
-    func testOrchestratorStillRejected() {
+    func testOrchestratorNoLongerRejected() {
+        // Superseded behavior: an orchestrator node with a recipe used to be
+        // unconditionally rejected; it is now accepted like a session node.
+        // (See testOrchestratorNodeWithPromptIsValid / testOrchestratorNodeWithoutRecipeIsInvalid
+        // for the full new contract.)
         let doc = WorkflowDocument(name: "w", nodes: [
             NodeDef(id: "o", type: .orchestrator, recipe: Recipe(promptTemplate: "x"))])
-        XCTAssertTrue(WorkflowValidator.validate(doc)
-            .contains(.validation("node o: node type 'orchestrator' is not supported in this version")))
+        XCTAssertFalse(WorkflowValidator.validate(doc).contains {
+            if case .validation(let m) = $0 { return m.contains("is not supported in this version") }
+            return false
+        })
     }
 
     func testWorkflowRefOnNonWorkflowNodeRejected() {
@@ -103,5 +110,22 @@ final class WorkflowValidatorTests: XCTestCase {
             NodeDef(id: "s", recipe: Recipe(promptTemplate: "x"), workflowRef: "sub")])
         XCTAssertTrue(WorkflowValidator.validate(doc)
             .contains(.validation("node s: 'workflow' is only valid on a workflow node")))
+    }
+
+    func testOrchestratorNodeWithPromptIsValid() {
+        let doc = WorkflowDocument(name: "w", nodes: [
+            NodeDef(id: "o", type: .orchestrator, recipe: Recipe(promptTemplate: "plan a team")),
+        ])
+        XCTAssertTrue(WorkflowValidator.validate(doc).isEmpty)
+    }
+
+    func testOrchestratorNodeWithoutRecipeIsInvalid() {
+        let doc = WorkflowDocument(name: "w", nodes: [
+            NodeDef(id: "o", type: .orchestrator, recipe: Recipe()),
+        ])
+        XCTAssertTrue(WorkflowValidator.validate(doc).contains {
+            if case .validation(let m) = $0 { return m.contains("needs a skill or prompt") }
+            return false
+        })
     }
 }

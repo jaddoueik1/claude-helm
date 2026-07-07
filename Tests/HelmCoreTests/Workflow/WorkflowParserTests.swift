@@ -82,13 +82,25 @@ final class WorkflowParserTests: XCTestCase {
         XCTAssertThrowsError(try WorkflowParser.parse(yaml: bad))
     }
 
-    func testUnsupportedNodeTypeThrows() {
-        let bad = """
+    func testOrchestratorNodeWithRecipeParses() throws {
+        // `.orchestrator` is now a supported node type (given a recipe), like `.session`.
+        let good = """
         name: w
         nodes:
           - id: a
             type: orchestrator
             recipe: { prompt: "a" }
+        """
+        let doc = try WorkflowParser.parse(yaml: good)
+        XCTAssertEqual(doc.nodes.first?.type, .orchestrator)
+    }
+
+    func testOrchestratorNodeWithoutRecipeThrows() {
+        let bad = """
+        name: w
+        nodes:
+          - id: a
+            type: orchestrator
         """
         XCTAssertThrowsError(try WorkflowParser.parse(yaml: bad))
     }

@@ -7,7 +7,7 @@ enum WorkflowStatus {
         switch s {
         case .succeeded: return Theme.running          // green
         case .running:   return Theme.accent           // violet
-        case .awaitingGate: return Theme.warn          // amber
+        case .awaitingGate, .proposed: return Theme.warn   // amber
         case .failed:    return Theme.danger           // red
         case .pending, .blocked, .skipped: return Theme.textTertiary
         }
@@ -18,6 +18,7 @@ enum WorkflowStatus {
         case .succeeded: return "done"
         case .running: return "running"
         case .awaitingGate: return "awaiting gate"
+        case .proposed: return "proposed"
         case .failed: return "failed"
         case .pending: return "pending"
         case .blocked: return "blocked"

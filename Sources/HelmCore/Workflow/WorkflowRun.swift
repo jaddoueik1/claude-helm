@@ -5,7 +5,7 @@ public enum RunStatus: String, Codable, Sendable {
 }
 
 public enum NodeRunStatus: String, Codable, Sendable {
-    case pending, blocked, running, awaitingGate, succeeded, failed, skipped
+    case pending, blocked, running, awaitingGate, proposed, succeeded, failed, skipped
 }
 
 /// The execution of a single node within a run.
