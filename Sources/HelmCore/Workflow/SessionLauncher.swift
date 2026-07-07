@@ -42,6 +42,8 @@ public struct SubRunLaunch: Sendable, Equatable {
 public enum EngineEffect: Sendable, Equatable {
     case launch(NodeLaunch)
     case startSubRun(SubRunLaunch)
+    case proposeTeam(nodeID: String, path: String, depth: Int, chain: [String])
+    case startProposedRun(nodeID: String, childRunID: UUID, depth: Int, chain: [String])
     case awaitGate(nodeID: String)
     case nodeFailed(nodeID: String, reason: String)
     case finished(success: Bool)
@@ -51,6 +53,8 @@ public enum EngineEffect: Sendable, Equatable {
 public enum EngineEvent: Sendable, Equatable {
     case sessionCompleted(sessionID: String)
     case subRunFinished(childRunID: UUID, success: Bool)
+    case teamProposed(nodeID: String, childRunID: UUID)
+    case teamInvalid(nodeID: String, reason: String)
     case gateApproved(nodeID: String)
     case gateRejected(nodeID: String)
 }

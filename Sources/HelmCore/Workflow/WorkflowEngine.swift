@@ -85,8 +85,24 @@ public final class WorkflowEngine {
             // Skip left the run running with a newly-skipped node — advance to propagate + finalize.
             // Halt set run.status = .failed (advance no-ops). Retry returns a fresh .startSubRun.
             return run.status == .running ? effects + advance() : effects
+        case .teamProposed(let nodeID, let childRunID):
+            guard run.nodeRun(id: nodeID)?.status == .running else { return [] }
+            run.update(nodeID) { $0.childRunID = childRunID; $0.status = .awaitingGate }
+            run.status = .paused
+            return [.awaitGate(nodeID: nodeID)]
+        case .teamInvalid(let nodeID, let reason):
+            guard let def = node(nodeID), run.nodeRun(id: nodeID)?.status == .running else { return [] }
+            let resolved = run.nodeRun(id: nodeID)?.resolvedParams ?? ParamSet()
+            let effects = handleFailure(def, resolved: resolved, reason: reason)
+            return run.status == .running ? effects + advance() : effects
         case .gateApproved(let nodeID):
             guard run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
+            if node(nodeID)?.type == .orchestrator, let childID = run.nodeRun(id: nodeID)?.childRunID {
+                childRunToNode[childID] = nodeID   // so .subRunFinished for the team resolves to this node
+                run.update(nodeID) { $0.status = .running }
+                run.status = .running
+                return [.startProposedRun(nodeID: nodeID, childRunID: childID, depth: depth, chain: chain)]
+            }
             run.update(nodeID) { $0.status = .succeeded; $0.endedAt = Date() }
             run.status = .running
             return advance()
@@ -107,6 +123,16 @@ public final class WorkflowEngine {
         guard let def = node(nodeID) else { return [] }
         let started = run.nodeRun(id: nodeID)?.startedAt ?? run.startedAt
         run.update(nodeID) { $0.artifacts = artifacts.resolveAvailableOutputs(def.outputs, since: started) }
+        // An orchestrator's SESSION completing (child not yet started) proposes a team rather than
+        // succeeding. When its approved child later finishes (childRunID set), fall through to succeed.
+        if def.type == .orchestrator && run.nodeRun(id: nodeID)?.childRunID == nil {
+            let resolved = run.nodeRun(id: nodeID)?.resolvedParams ?? ParamSet()
+            let maxDepth = resolved.maxDepth ?? 2
+            if depth + 1 > maxDepth {
+                return handleFailure(def, resolved: resolved, reason: "maxDepth \(maxDepth) exceeded", retryable: false)
+            }
+            return [.proposeTeam(nodeID: nodeID, path: teamPath(nodeID), depth: depth, chain: chain)]
+        }
         if def.gate == .manual {
             run.update(nodeID) { $0.status = .awaitingGate }
             run.status = .paused
@@ -187,6 +213,7 @@ public final class WorkflowEngine {
             $0.status = .running; $0.startedAt = Date()
             $0.sessionIDs.append(sessionID); $0.resolvedParams = resolved; $0.attempts += 1
             $0.completionToken = token
+            if def.type == .orchestrator { $0.childRunID = nil }   // re-plan on relaunch
         }
         return [.launch(NodeLaunch(nodeID: def.id, sessionID: sessionID, prompt: prompt,
                                    systemPrompt: systemPrompt, params: resolved,
@@ -272,6 +299,15 @@ public final class WorkflowEngine {
         let vars = resolveVars(for: def)
         var prompt = applyVars(def.recipe.promptTemplate ?? "", vars)
         if let skill = def.recipe.skill { prompt = "Use the \(skill) skill.\n\n" + prompt }
+        if def.type == .orchestrator {
+            prompt += """
+            \n\nYou are the orchestrator for this step. Design a team of workflow steps to accomplish \
+            the task above — do NOT do the work yourself. Express the team as a workflow YAML document \
+            in the standard schema (a top-level `name:` and a `nodes:` list; each node has an `id`, an \
+            optional `needs:` list, and a `recipe` with a `skill` or `prompt`). Write that YAML to the \
+            absolute path `\(teamPath(def.id))`.
+            """
+        }
         prompt += "\n\nRemember: end this step by calling the `helm_complete` tool with your task_id (given in your system prompt)."
         return prompt
     }
@@ -289,4 +325,7 @@ public final class WorkflowEngine {
     }
 
     private func node(_ id: String) -> NodeDef? { document.nodes.first { $0.id == id } }
+
+    /// Absolute path where an orchestrator node's session writes its proposed team.
+    private func teamPath(_ nodeID: String) -> String { run.runDir + "/team-\(nodeID).yaml" }
 }

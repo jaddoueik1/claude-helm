@@ -53,11 +53,98 @@ final class WorkflowEngineTests: XCTestCase {
             case .launch(let l):
                 launcher.record(l)
                 queue.append(contentsOf: engine.handle(.sessionCompleted(sessionID: l.sessionID)))
-            case .finished, .nodeFailed, .awaitGate, .startSubRun:
+            case .finished, .nodeFailed, .awaitGate, .startSubRun, .proposeTeam, .startProposedRun:
                 terminal.append(effect)
             }
         }
         return terminal
+    }
+
+    private func orchEngine(depth: Int = 0, chain: [String] = [], maxDepth: Int? = nil) -> (WorkflowEngine, UUID, URL) {
+        let root = URL(fileURLWithPath: "/tmp/helm-orch")
+        let defaults = maxDepth.map { ParamSet(maxDepth: $0) } ?? ParamSet()
+        let doc = WorkflowDocument(name: "root", defaults: defaults, nodes: [
+            NodeDef(id: "orch", type: .orchestrator, recipe: Recipe(promptTemplate: "plan it")),
+        ])
+        let runID = UUID()
+        let engine = WorkflowEngine(document: doc, runID: runID, projectRoot: root, inputs: [:],
+                                    sessionIDFactory: { "s1" }, depth: depth,
+                                    chain: chain.isEmpty ? ["root"] : chain)
+        return (engine, runID, root)
+    }
+
+    func testOrchestratorLaunchesSessionWithTeamPathInPrompt() {
+        let (engine, _, _) = orchEngine()
+        guard case .launch(let nl)? = engine.start().first else { return XCTFail("expected .launch") }
+        XCTAssertEqual(nl.nodeID, "orch")
+        XCTAssertTrue(nl.prompt.contains("team-orch.yaml"), "prompt must name the team path")
+    }
+
+    func testOrchestratorSessionCompletionProposesTeam() {
+        let (engine, _, _) = orchEngine()
+        _ = engine.start()
+        let effects = engine.handle(.sessionCompleted(sessionID: "s1"))
+        guard case .proposeTeam(let nodeID, let path, let depth, let chain)? = effects.first
+        else { return XCTFail("expected .proposeTeam") }
+        XCTAssertEqual(nodeID, "orch")
+        XCTAssertEqual(path, engine.run.runDir + "/team-orch.yaml")
+        XCTAssertEqual(depth, 0)
+        XCTAssertEqual(chain, ["root"])
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .running)   // stays running until proposed
+    }
+
+    func testTeamProposedAwaitsGate() {
+        let (engine, _, _) = orchEngine()
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        let childID = UUID()
+        let effects = engine.handle(.teamProposed(nodeID: "orch", childRunID: childID))
+        XCTAssertEqual(effects, [.awaitGate(nodeID: "orch")])
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .awaitingGate)
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.childRunID, childID)
+        XCTAssertEqual(engine.run.status, .paused)
+    }
+
+    func testGateApprovedStartsProposedRun() {
+        let (engine, _, _) = orchEngine()
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        let childID = UUID()
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: childID))
+        let effects = engine.handle(.gateApproved(nodeID: "orch"))
+        guard case .startProposedRun(let nodeID, let cid, let depth, let chain)? = effects.first
+        else { return XCTFail("expected .startProposedRun") }
+        XCTAssertEqual(nodeID, "orch"); XCTAssertEqual(cid, childID)
+        XCTAssertEqual(depth, 0); XCTAssertEqual(chain, ["root"])
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .running)
+        XCTAssertEqual(engine.run.status, .running)
+    }
+
+    func testApprovedTeamCompletionSucceedsOrchestrator() {
+        let (engine, _, _) = orchEngine()
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        let childID = UUID()
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: childID))
+        _ = engine.handle(.gateApproved(nodeID: "orch"))
+        let effects = engine.handle(.subRunFinished(childRunID: childID, success: true))
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .succeeded)   // NOT re-proposed
+        XCTAssertEqual(engine.run.status, .succeeded)
+        XCTAssertTrue(effects.contains(.finished(success: true)))
+    }
+
+    func testTeamInvalidFailsViaOnFailure() {
+        let (engine, _, _) = orchEngine()
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        _ = engine.handle(.teamInvalid(nodeID: "orch", reason: "bad yaml"))
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .failed)
+        XCTAssertEqual(engine.run.status, .failed)
+    }
+
+    func testOrchestratorDepthExceededFailsWithoutProposing() {
+        // depth 1, maxDepth 1 → depth+1 = 2 > 1 → fail at completion, no .proposeTeam.
+        let (engine, _, _) = orchEngine(depth: 1, chain: ["a", "root"], maxDepth: 1)
+        _ = engine.start()
+        let effects = engine.handle(.sessionCompleted(sessionID: "s1"))
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .failed)
+        XCTAssertFalse(effects.contains { if case .proposeTeam = $0 { return true }; return false })
     }
 
     func testFullRunSucceedsAndSubstitutesArtifactPath() {

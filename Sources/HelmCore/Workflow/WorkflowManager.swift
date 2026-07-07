@@ -288,8 +288,9 @@ public final class WorkflowManager {
                 launcher.launch(nodeLaunch)
             case .startSubRun(let launch):
                 startSubRun(launch, parentRunID: runID)
-            case .awaitGate, .nodeFailed, .finished:
+            case .awaitGate, .nodeFailed, .finished, .proposeTeam, .startProposedRun:
                 break   // reflected in engine.run, mirrored by sync() below
+                        // (.proposeTeam/.startProposedRun interpretation lands in a later task)
             }
         }
         sync(runID: runID)
