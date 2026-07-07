@@ -113,7 +113,11 @@ An orchestrator node persisted as `.awaitingGate` has a `childRunID` but its pre
 - **Empty team (zero nodes)** parses to a document with no nodes; on approval the child run finalizes immediately (nothing to do) → orchestrator node `.succeeded`. Acceptable.
 - **Reject after relaunch** with a re-materialized preview → same cleanup path.
 - **In-flight team sessions on a budget breach** → the whole subtree tears down (slice C), orchestrator node ends under a `.failed`/`.cancelled` run.
-- **Approve when the preview is absent** (rehydrate couldn't find the file) → `.startProposedRun` has no `documents[childRunID]`; the manager no-ops the approval (guarded), leaving the node `.awaitingGate`.
+- **Approve when the preview is absent** (rehydrate couldn't find the file) → `.startProposedRun` has no `documents[childRunID]`; the manager cleanly **fails** the node via `.subRunFinished(childRunID, success: false)`, which routes through `onFailure` (default: node `.failed`) rather than stranding it forever `.awaitingGate`.
+
+## Known limitation (deferred — follow-up before the feature is "relaunch-safe")
+
+- **An approved, in-flight orchestrator team does not survive an app relaunch.** A `.workflow` child run rehydrates because `AppState.rehydrateWorkflowRuns` resolves its document by name via `WorkflowResolver`. An orchestrator team's `name` is LLM-authored and resolvable nowhere except the on-disk `team-<nodeID>.yaml`, which only the *gated* rematerialization (§7) reads. Once approved and running, the team's document can't be name-resolved on relaunch, so the child run is silently skipped and its parent orchestrator node stays `.running`. D1 delivers relaunch-safety for the **gated** state only (§7). The fix (persist the team document alongside the child's `run.json` and have `AppState`/`WorkflowManager` prefer it over name-resolution) is a scoped follow-up, not part of D1.
 
 ## Testing
 
