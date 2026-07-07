@@ -77,6 +77,7 @@ public final class WorkflowManager {
                                                  projectRoot: projectRoot)
         }
         relinkSubRuns()
+        rematerializeProposals()
         recomputeAgentBudgets()
         onRunChanged?(run)
     }
@@ -110,7 +111,9 @@ public final class WorkflowManager {
 
     public func rejectGate(runID: UUID, nodeID: String) {
         guard let engine = engines[runID] else { return }
+        let childID = run(id: runID)?.nodeRun(id: nodeID)?.childRunID
         interpret(engine.handle(.gateRejected(nodeID: nodeID)), runID: runID)
+        if let childID { discardProposal(childID) }   // no-op for a plain manual gate (childID == nil)
     }
 
     public func run(id: UUID) -> WorkflowRun? { runs.first { $0.id == id } }
@@ -288,9 +291,12 @@ public final class WorkflowManager {
                 launcher.launch(nodeLaunch)
             case .startSubRun(let launch):
                 startSubRun(launch, parentRunID: runID)
-            case .awaitGate, .nodeFailed, .finished, .proposeTeam, .startProposedRun:
+            case .proposeTeam(let nodeID, let path, let depth, let chain):
+                proposeTeam(runID: runID, nodeID: nodeID, path: path, depth: depth, chain: chain)
+            case .startProposedRun(_, let childRunID, let depth, let chain):
+                startProposedRun(runID: runID, childRunID: childRunID, depth: depth, chain: chain)
+            case .awaitGate, .nodeFailed, .finished:
                 break   // reflected in engine.run, mirrored by sync() below
-                        // (.proposeTeam/.startProposedRun interpretation lands in a later task)
             }
         }
         sync(runID: runID)
@@ -312,6 +318,86 @@ public final class WorkflowManager {
         startRun(document: childDoc, projectRoot: URL(fileURLWithPath: launch.workingDirectory),
                  inputs: launch.inputs, runID: launch.childRunID,
                  depth: launch.depth, chain: launch.chain)
+    }
+
+    /// An orchestrator session finished: parse its team file and materialize a `.proposed` preview
+    /// child, then gate it (`.teamProposed`). A parse error or a cycle routes back through `onFailure`.
+    private func proposeTeam(runID: UUID, nodeID: String, path: String, depth: Int, chain: [String]) {
+        guard let engine = engines[runID] else { return }
+        let childDoc: WorkflowDocument
+        do {
+            let yaml = try String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8)
+            childDoc = try WorkflowParser.parse(yaml: yaml)
+        } catch {
+            interpret(engine.handle(.teamInvalid(nodeID: nodeID, reason: "invalid team: \(error)")), runID: runID)
+            return
+        }
+        if chain.contains(childDoc.name) {
+            interpret(engine.handle(.teamInvalid(nodeID: nodeID,
+                reason: "team '\(childDoc.name)' would recurse (cycle)")), runID: runID)
+            return
+        }
+        let childRunID = UUID()
+        materializePreview(childRunID: childRunID, childDoc: childDoc,
+                           parentRunID: runID, parentNodeID: nodeID)
+        interpret(engine.handle(.teamProposed(nodeID: nodeID, childRunID: childRunID)), runID: runID)
+    }
+
+    /// Build an in-memory `.proposed` preview run for a parsed team (NOT persisted — it is
+    /// reconstructable from the team file on rehydrate). Linked under its parent so the subtree
+    /// budget + root-resolution treat it as part of the run.
+    private func materializePreview(childRunID: UUID, childDoc: WorkflowDocument,
+                                    parentRunID: UUID, parentNodeID: String) {
+        guard let parentDir = run(id: parentRunID)?.runDir else { return }
+        let projectRoot = Self.projectRoot(forRunDir: parentDir)
+        documents[childRunID] = childDoc
+        let preview = WorkflowRun(
+            id: childRunID, workflowName: childDoc.name, workflowVersion: childDoc.version,
+            runDir: projectRoot.appendingPathComponent(".helm/runs/\(childRunID.uuidString)").path,
+            inputs: [:], status: .paused,
+            nodeRuns: childDoc.nodes.map { NodeRun(nodeID: $0.id, status: .proposed) })
+        if let idx = runs.firstIndex(where: { $0.id == childRunID }) { runs[idx] = preview }
+        else { runs.append(preview) }
+        subRunParent[childRunID] = SubRunLink(parentRunID: parentRunID, parentNodeID: parentNodeID)
+        onRunChanged?(preview)
+    }
+
+    /// An approved team starts as a nested run at the same `childRunID` (replacing the preview),
+    /// bounded by the parent's depth/chain so it inherits budget + recursion guards.
+    private func startProposedRun(runID: UUID, childRunID: UUID, depth: Int, chain: [String]) {
+        guard let childDoc = documents[childRunID], let parentDir = run(id: runID)?.runDir else {
+            // Preview absent (e.g. rehydrate couldn't find the team file) — fail the parent node.
+            if let engine = engines[runID] {
+                interpret(engine.handle(.subRunFinished(childRunID: childRunID, success: false)), runID: runID)
+            }
+            return
+        }
+        startRun(document: childDoc, projectRoot: Self.projectRoot(forRunDir: parentDir),
+                 inputs: [:], runID: childRunID, depth: depth + 1, chain: chain + [childDoc.name])
+    }
+
+    /// Drop an unapproved team preview (on reject).
+    private func discardProposal(_ childRunID: UUID) {
+        runs.removeAll { $0.id == childRunID }
+        documents[childRunID] = nil
+        subRunParent[childRunID] = nil
+    }
+
+    /// After relaunch, rebuild the in-memory preview for any orchestrator node paused at its gate:
+    /// re-parse its on-disk team file (the preview itself was never persisted) so approval still works.
+    private func rematerializeProposals() {
+        for run in runs {
+            guard let doc = documents[run.id] else { continue }
+            for nr in run.nodeRuns where nr.status == .awaitingGate {
+                guard doc.nodes.first(where: { $0.id == nr.nodeID })?.type == .orchestrator,
+                      let childID = nr.childRunID, self.run(id: childID) == nil else { continue }
+                let teamPath = run.runDir + "/team-\(nr.nodeID).yaml"
+                guard let yaml = try? String(contentsOf: URL(fileURLWithPath: teamPath), encoding: .utf8),
+                      let childDoc = try? WorkflowParser.parse(yaml: yaml) else { continue }
+                materializePreview(childRunID: childID, childDoc: childDoc,
+                                   parentRunID: run.id, parentNodeID: nr.nodeID)
+            }
+        }
     }
 
     /// When a child run reaches a terminal state, report success/failure to the parent node.

@@ -517,4 +517,100 @@ final class WorkflowManagerTests: XCTestCase {
         manager.rehydrate(run: parentRun, document: doc)
         XCTAssertEqual(manager.agentUsage(runID).used, 2)   // finished on-disk child's 2 sessions counted
     }
+
+    private func writeTeam(_ manager: WorkflowManager, _ runID: UUID, node: String, yaml: String) throws {
+        let dir = manager.run(id: runID)!.runDir
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try yaml.write(toFile: dir + "/team-\(node).yaml", atomically: true, encoding: .utf8)
+    }
+
+    private func orchDoc(_ defaults: ParamSet = ParamSet()) -> WorkflowDocument {
+        WorkflowDocument(name: "root", defaults: defaults, nodes: [
+            NodeDef(id: "orch", type: .orchestrator, recipe: Recipe(promptTemplate: "plan")),
+        ])
+    }
+
+    func testOrchestratorProposesAndRunsTeam() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: orchDoc(), projectRoot: root, inputs: [:])
+        try writeTeam(manager, runID, node: "orch", yaml: """
+        name: team
+        nodes:
+          - id: worker
+            recipe: { prompt: do the thing }
+        """)
+        let token = manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!
+        manager.completeByToken(token)
+
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .awaitingGate)
+        let childID = manager.run(id: runID)!.nodeRun(id: "orch")!.childRunID!
+        XCTAssertEqual(manager.run(id: childID)?.nodeRuns.first?.status, .proposed)
+        XCTAssertEqual(manager.run(id: childID)?.nodeRuns.first?.nodeID, "worker")
+
+        manager.approveGate(runID: runID, nodeID: "orch")
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "worker" })
+        XCTAssertEqual(manager.run(id: childID)?.nodeRun(id: "worker")?.status, .running)
+    }
+
+    func testOrchestratorRejectDiscardsProposal() throws {
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let runID = manager.startRun(document: orchDoc(), projectRoot: root, inputs: [:])
+        try writeTeam(manager, runID, node: "orch", yaml: "name: team\nnodes:\n  - id: worker\n    recipe: { prompt: go }\n")
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        let childID = manager.run(id: runID)!.nodeRun(id: "orch")!.childRunID!
+        XCTAssertNotNil(manager.run(id: childID))
+        manager.rejectGate(runID: runID, nodeID: "orch")
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .failed)
+        XCTAssertNil(manager.run(id: childID))   // preview discarded
+    }
+
+    func testOrchestratorInvalidTeamFailsViaOnFailure() {
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let runID = manager.startRun(document: orchDoc(), projectRoot: root, inputs: [:])
+        // No team file written → parse fails.
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .failed)
+        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
+    }
+
+    func testOrchestratorInvalidTeamSkipsUnderSkipPolicy() {
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let runID = manager.startRun(document: orchDoc(ParamSet(onFailure: .skip)), projectRoot: root, inputs: [:])
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .skipped)
+    }
+
+    func testOrchestratorTeamCountsTowardRootBudget() throws {
+        // maxAgents 1: the orchestrator session is agent 1; the team's worker would be agent 2 → breach.
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: orchDoc(ParamSet(budget: Budget(maxAgents: 1))),
+                                     projectRoot: root, inputs: [:])
+        try writeTeam(manager, runID, node: "orch", yaml: "name: team\nnodes:\n  - id: worker\n    recipe: { prompt: go }\n")
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        manager.approveGate(runID: runID, nodeID: "orch")
+        XCTAssertFalse(launcher.launches.contains { $0.nodeID == "worker" })
+        XCTAssertEqual(manager.run(id: runID)?.status, .failed)
+        XCTAssertEqual(manager.run(id: runID)?.error, "budget exceeded: maxAgents 1")
+    }
+
+    func testRehydrateGatedOrchestratorRematerializesProposal() throws {
+        let runID = UUID(); let childID = UUID()
+        let orchRunDir = root.appendingPathComponent(".helm/runs/\(runID.uuidString)").path
+        try FileManager.default.createDirectory(atPath: orchRunDir, withIntermediateDirectories: true)
+        try "name: team\nnodes:\n  - id: worker\n    recipe: { prompt: go }\n"
+            .write(toFile: orchRunDir + "/team-orch.yaml", atomically: true, encoding: .utf8)
+        let persisted = WorkflowRun(
+            id: runID, workflowName: "root", workflowVersion: 1, runDir: orchRunDir,
+            inputs: [:], status: .paused,
+            nodeRuns: [NodeRun(nodeID: "orch", status: .awaitingGate, sessionIDs: ["s1"],
+                               attempts: 1, startedAt: Date(), completionToken: "T", childRunID: childID)])
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher)
+        manager.rehydrate(run: persisted, document: orchDoc())
+        XCTAssertEqual(manager.run(id: childID)?.nodeRuns.first?.status, .proposed)   // preview rebuilt
+        manager.approveGate(runID: runID, nodeID: "orch")
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "worker" })
+    }
 }
