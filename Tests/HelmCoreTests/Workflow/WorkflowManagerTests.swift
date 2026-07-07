@@ -658,4 +658,26 @@ final class WorkflowManagerTests: XCTestCase {
         manager.approveGate(runID: runID, nodeID: "orch")
         XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .failed)
     }
+
+    func testRejectWorkflowManualGateKeepsFinishedChildRun() throws {
+        // A .workflow node with gate: manual reaches .awaitingGate holding its COMPLETED child run.
+        // Rejecting it must fail the node but NOT discard that finished child (only orchestrator
+        // previews are discarded).
+        let child = WorkflowDocument(name: "sub", nodes: [
+            NodeDef(id: "c1", recipe: Recipe(promptTemplate: "c1")),
+        ])
+        let parent = WorkflowDocument(name: "outer", nodes: [
+            NodeDef(id: "wf", type: .workflow, recipe: Recipe(), workflowRef: "sub", with: [:], gate: .manual),
+        ])
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher, workflowResolver: { $0 == "sub" ? child : nil })
+        let runID = manager.startRun(document: parent, projectRoot: root, inputs: [:])
+        drainCompletions(manager, launcher)   // child runs + completes → wf node reaches .awaitingGate
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "wf")?.status, .awaitingGate)
+        let childID = manager.run(id: runID)!.nodeRun(id: "wf")!.childRunID!
+        XCTAssertNotNil(manager.run(id: childID))
+        manager.rejectGate(runID: runID, nodeID: "wf")
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "wf")?.status, .failed)
+        XCTAssertNotNil(manager.run(id: childID))   // finished child NOT discarded
+    }
 }

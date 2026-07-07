@@ -111,9 +111,10 @@ public final class WorkflowManager {
 
     public func rejectGate(runID: UUID, nodeID: String) {
         guard let engine = engines[runID] else { return }
+        let isOrchestrator = documents[runID]?.nodes.first { $0.id == nodeID }?.type == .orchestrator
         let childID = run(id: runID)?.nodeRun(id: nodeID)?.childRunID
         interpret(engine.handle(.gateRejected(nodeID: nodeID)), runID: runID)
-        if let childID { discardProposal(childID) }   // no-op for a plain manual gate (childID == nil)
+        if isOrchestrator, let childID { discardProposal(childID) }   // discard ONLY an orchestrator's unapproved preview
     }
 
     public func run(id: UUID) -> WorkflowRun? { runs.first { $0.id == id } }
