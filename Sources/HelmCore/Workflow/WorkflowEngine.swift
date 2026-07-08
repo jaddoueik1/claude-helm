@@ -106,6 +106,7 @@ public final class WorkflowEngine {
             return launchEffect(for: def)   // re-launch the session; buildPrompt threads the feedback
         case .rejectTeam(let nodeID):
             guard let def = node(nodeID), run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
+            run.status = .running   // resume from the paused gate before applying onFailure
             let resolved = run.nodeRun(id: nodeID)?.resolvedParams ?? ParamSet()
             let effects = handleFailure(def, resolved: resolved, reason: "team rejected")
             // Skip → advance to propagate + finalize; halt → run already .failed; retry → a fresh .launch.

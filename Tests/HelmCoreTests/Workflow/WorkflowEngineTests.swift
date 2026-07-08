@@ -558,9 +558,10 @@ final class WorkflowEngineTests: XCTestCase {
                                     inputs: [:], sessionIDFactory: { "s1" })
         _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
         _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: UUID()))
-        _ = engine.handle(.rejectTeam(nodeID: "orch"))
+        let effects = engine.handle(.rejectTeam(nodeID: "orch"))
         XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .skipped)
-        XCTAssertNotEqual(engine.run.status, .failed)
+        XCTAssertEqual(engine.run.status, .completedWithSkips)   // the run FINALIZES, not stuck .paused
+        XCTAssertTrue(effects.contains(.finished(success: true)))
     }
 
     func testReviseAndRejectAreNoOpsWhenNotAwaitingGate() {
