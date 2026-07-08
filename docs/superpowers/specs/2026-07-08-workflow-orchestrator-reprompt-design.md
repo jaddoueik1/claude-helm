@@ -71,6 +71,7 @@ preview → `.awaitingGate` (the existing D1 propose path).
 **`.rejectTeam(nodeID: String)`** (manager → engine):
 ```
 guard let def = node(nodeID), run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
+run.status = .running   // resume from the paused gate (like .gateApproved) so a skip/retry advances
 let resolved = run.nodeRun(id: nodeID)?.resolvedParams ?? ParamSet()
 let effects = handleFailure(def, resolved: resolved, reason: "team rejected")
 return run.status == .running ? effects + advance() : effects
