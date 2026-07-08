@@ -27,4 +27,31 @@ final class RunStoreTests: XCTestCase {
         let store = RunStore(runDir: dir)
         XCTAssertThrowsError(try store.load())
     }
+
+    func testSaveLoadDocumentRoundTrips() throws {
+        let doc = WorkflowDocument(name: "team", nodes: [
+            NodeDef(id: "orch", type: .orchestrator, recipe: Recipe(promptTemplate: "plan")),
+            NodeDef(id: "wf", type: .workflow, recipe: Recipe(), workflowRef: "sub", with: [:]),
+            NodeDef(id: "s", needs: ["orch"], recipe: Recipe(promptTemplate: "go")),
+        ])
+        let store = RunStore(runDir: dir)
+        try store.saveDocument(doc)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("document.yaml").path))
+        let loaded = store.loadDocument()
+        XCTAssertEqual(loaded?.name, "team")
+        XCTAssertEqual(loaded?.nodes.map(\.id), ["orch", "wf", "s"])
+        XCTAssertEqual(loaded?.nodes.map(\.type), [.orchestrator, .workflow, .session])
+    }
+
+    func testLoadDocumentNilWhenAbsent() {
+        XCTAssertNil(RunStore(runDir: dir).loadDocument())   // no document.yaml written
+    }
+
+    func testSaveDocumentCreatesRunDir() throws {
+        let sub = dir.appendingPathComponent("nested/run-x")   // does not exist yet
+        try RunStore(runDir: sub).saveDocument(WorkflowDocument(name: "w", nodes: [
+            NodeDef(id: "a", recipe: Recipe(promptTemplate: "a")),
+        ]))
+        XCTAssertEqual(RunStore(runDir: sub).loadDocument()?.name, "w")
+    }
 }
