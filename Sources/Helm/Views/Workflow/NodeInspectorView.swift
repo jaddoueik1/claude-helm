@@ -109,7 +109,7 @@ struct NodeInspectorView: View {
             HStack {
                 Button("Approve", action: onApprove).buttonStyle(.helmPrimary)
                 if isOrchestrator {
-                    Button("Revise") { onRevise(feedback); feedback = "" }
+                    Button("Revise") { onRevise(feedback.trimmingCharacters(in: .whitespacesAndNewlines)); feedback = "" }
                         .buttonStyle(.helmSoft(Theme.accent))
                         .disabled(feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }

@@ -144,8 +144,10 @@ Approve / Reject are unchanged for all nodes. `WorkflowRunView` wires `onRevise`
   still holds.
 - **Reject with `onFailure: skip`** — the orchestrator node is `.skipped` and the run continues
   (`advance()` propagates); downstream nodes needing the orchestrator's outputs skip too.
-- **Reject with `onFailure: retry`** — re-launches the orchestrator session (a blind re-propose, no
-  feedback). Uncommon config; harmless.
+- **Reject with `onFailure: retry`** — re-launches the orchestrator session (a re-propose). `.rejectTeam`
+  does not clear `rejectionFeedback`, so if a prior Revise had set feedback it is still carried into this
+  re-propose — acceptable (the proposal *was* just rejected, and the carried text is the user's genuine
+  most-recent instruction). Uncommon config; harmless.
 - **Revise then relaunch (app restart)** mid-re-run — the re-launched session already carried the
   feedback in its prompt; `rejectionFeedback` persists as provenance. The running session rehydrates and
   completes normally (D2b sidecar makes the run relaunch-safe).
