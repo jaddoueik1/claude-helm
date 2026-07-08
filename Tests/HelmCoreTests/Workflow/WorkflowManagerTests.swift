@@ -607,6 +607,45 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertNil(manager.run(id: childID))   // preview discarded
     }
 
+    func testOrchestratorReviseLoopThenApprove() throws {
+        let launcher = FakeSessionLauncher(projectRoot: root)
+        let manager = WorkflowManager(launcher: launcher)
+        let runID = manager.startRun(document: orchDoc(), projectRoot: root, inputs: [:])
+        try writeTeam(manager, runID, node: "orch", yaml: "name: team\nnodes:\n  - id: worker\n    recipe: { prompt: v1 }\n")
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        let firstChild = manager.run(id: runID)!.nodeRun(id: "orch")!.childRunID!
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .awaitingGate)
+
+        // Revise → old preview discarded, a new orchestrator session launches.
+        manager.reviseGate(runID: runID, nodeID: "orch", feedback: "use two workers")
+        XCTAssertNil(manager.run(id: firstChild))   // old preview gone
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .running)
+
+        // The revised session writes a new team + completes → a new proposal at a new childRunID.
+        try writeTeam(manager, runID, node: "orch", yaml: "name: team2\nnodes:\n  - id: worker\n    recipe: { prompt: v2 }\n")
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .awaitingGate)
+        let secondChild = manager.run(id: runID)!.nodeRun(id: "orch")!.childRunID!
+        XCTAssertNotEqual(secondChild, firstChild)
+        XCTAssertEqual(manager.run(id: secondChild)?.workflowName, "team2")
+
+        // Approve → the revised team runs.
+        manager.approveGate(runID: runID, nodeID: "orch")
+        XCTAssertTrue(launcher.launches.contains { $0.nodeID == "worker" })
+    }
+
+    func testOrchestratorRejectSkipsUnderSkipPolicy() throws {
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let runID = manager.startRun(document: orchDoc(ParamSet(onFailure: .skip)), projectRoot: root, inputs: [:])
+        try writeTeam(manager, runID, node: "orch", yaml: "name: team\nnodes:\n  - id: worker\n    recipe: { prompt: go }\n")
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        let childID = manager.run(id: runID)!.nodeRun(id: "orch")!.childRunID!
+        manager.rejectGate(runID: runID, nodeID: "orch")
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .skipped)
+        XCTAssertNil(manager.run(id: childID))   // preview discarded
+        XCTAssertEqual(manager.run(id: runID)?.status, .completedWithSkips)   // run finalizes (not stuck .paused)
+    }
+
     func testOrchestratorInvalidTeamFailsViaOnFailure() {
         let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
         let runID = manager.startRun(document: orchDoc(), projectRoot: root, inputs: [:])

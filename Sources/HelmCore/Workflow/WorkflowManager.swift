@@ -114,8 +114,20 @@ public final class WorkflowManager {
         guard let engine = engines[runID] else { return }
         let isOrchestrator = documents[runID]?.nodes.first { $0.id == nodeID }?.type == .orchestrator
         let childID = run(id: runID)?.nodeRun(id: nodeID)?.childRunID
-        interpret(engine.handle(.gateRejected(nodeID: nodeID)), runID: runID)
-        if isOrchestrator, let childID { discardProposal(childID) }   // discard ONLY an orchestrator's unapproved preview
+        if isOrchestrator {
+            if let childID { discardProposal(childID) }
+            interpret(engine.handle(.rejectTeam(nodeID: nodeID)), runID: runID)   // routes through onFailure
+        } else {
+            interpret(engine.handle(.gateRejected(nodeID: nodeID)), runID: runID)   // plain manual gate: hard fail
+        }
+    }
+
+    /// Revise an orchestrator's proposed team: drop the rejected preview and re-run the orchestrator
+    /// session with the user's feedback (threaded into its prompt), which proposes a revised team.
+    public func reviseGate(runID: UUID, nodeID: String, feedback: String) {
+        guard let engine = engines[runID] else { return }
+        if let childID = run(id: runID)?.nodeRun(id: nodeID)?.childRunID { discardProposal(childID) }
+        interpret(engine.handle(.reviseTeam(nodeID: nodeID, feedback: feedback)), runID: runID)
     }
 
     public func run(id: UUID) -> WorkflowRun? { runs.first { $0.id == id } }
