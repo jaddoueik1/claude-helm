@@ -657,8 +657,9 @@ final class AppState {
     /// After a relaunch, re-register in-flight runs persisted under known projects so a Stop
     /// hook that arrives (or arrived) post-relaunch resumes completing them. `engines`/
     /// `sessionInfo` are in-memory only, so an in-flight run started before a rebuild would
-    /// otherwise be stranded in `.running` forever. Runs whose workflow file can no longer be
-    /// resolved are skipped.
+    /// otherwise be stranded in `.running` forever. Each run rehydrates from its persisted
+    /// `document.yaml` sidecar (its exact start-time definition), falling back to name-resolution
+    /// only for older runs that have no sidecar; a run resolvable by neither is skipped.
     private func rehydrateWorkflowRuns() {
         for project in workspace.spaces.flatMap(\.projects) {
             let runsDir = URL(fileURLWithPath: project.path)
@@ -669,8 +670,9 @@ final class AppState {
                 guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
                       let run = try? RunStore(runDir: dir).load(),
                       run.status == .running || run.status == .paused,
-                      let document = resolveWorkflowDocument(named: run.workflowName,
-                                                             projectPath: project.path)
+                      let document = RunStore(runDir: dir).loadDocument()
+                                     ?? resolveWorkflowDocument(named: run.workflowName,
+                                                                projectPath: project.path)
                 else { continue }
                 workflows.rehydrate(run: run, document: document)
             }
