@@ -49,6 +49,7 @@ public final class WorkflowManager {
         engines[runID] = engine
         documents[runID] = document
         stores[runID] = RunStore(runDir: URL(fileURLWithPath: engine.run.runDir))
+        try? stores[runID]?.saveDocument(document)   // sidecar: rehydrate from this exact doc, not a mutable named source
         if depth == 0 {
             agentCap[runID] = document.defaults.budget?.maxAgents
             agentsLaunched[runID] = 0

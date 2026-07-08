@@ -193,6 +193,48 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertNil(manager.document(for: UUID()))
     }
 
+    func testStartRunPersistsDocumentSidecar() {
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let doc = WorkflowDocument(name: "w", nodes: [NodeDef(id: "a", recipe: Recipe(promptTemplate: "a"))])
+        let runID = manager.startRun(document: doc, projectRoot: root, inputs: [:])
+        let runDir = URL(fileURLWithPath: manager.run(id: runID)!.runDir)
+        XCTAssertEqual(RunStore(runDir: runDir).loadDocument()?.name, "w")
+    }
+
+    func testApprovedOrchestratorTeamRehydratesAndCompletes() throws {
+        // Simulate a relaunch of an APPROVED orchestrator team: a parent orchestrator run (.running,
+        // orch node .running with a childRunID) and its child team run (.running), rehydrated with
+        // their documents (as AppState would, from the sidecars). Completing the team's worker must
+        // advance the orchestrator node + parent run to .succeeded — proving the approved team resumes
+        // (before this slice, the child couldn't be name-resolved and the parent stranded .running).
+        let parentID = UUID(); let childID = UUID()
+        let parentDir = root.appendingPathComponent(".helm/runs/\(parentID.uuidString)").path
+        let childDir = root.appendingPathComponent(".helm/runs/\(childID.uuidString)").path
+        let rootDoc = WorkflowDocument(name: "root", nodes: [
+            NodeDef(id: "orch", type: .orchestrator, recipe: Recipe(promptTemplate: "plan")),
+        ])
+        let teamDoc = WorkflowDocument(name: "team", nodes: [
+            NodeDef(id: "worker", recipe: Recipe(promptTemplate: "go")),
+        ])
+        let parentRun = WorkflowRun(
+            id: parentID, workflowName: "root", workflowVersion: 1, runDir: parentDir,
+            inputs: [:], status: .running,
+            nodeRuns: [NodeRun(nodeID: "orch", status: .running, sessionIDs: ["so"], attempts: 1,
+                               startedAt: Date(), completionToken: "TO", childRunID: childID)])
+        let childRun = WorkflowRun(
+            id: childID, workflowName: "team", workflowVersion: 1, runDir: childDir,
+            inputs: [:], status: .running,
+            nodeRuns: [NodeRun(nodeID: "worker", status: .running, sessionIDs: ["sw"], attempts: 1,
+                               startedAt: Date(), completionToken: "TW")])
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        manager.rehydrate(run: parentRun, document: rootDoc)
+        manager.rehydrate(run: childRun, document: teamDoc)
+        manager.completeByToken("TW")   // the team's worker completes
+        XCTAssertEqual(manager.run(id: childID)?.status, .succeeded)
+        XCTAssertEqual(manager.run(id: parentID)?.nodeRun(id: "orch")?.status, .succeeded)
+        XCTAssertEqual(manager.run(id: parentID)?.status, .succeeded)
+    }
+
     func testCancelStopsAdvancementAndPersistsCancelled() throws {
         let launcher = FakeSessionLauncher(projectRoot: root)
         launcher.artifactsToWrite = ["spec": ["spec.md"], "plan": ["plan.md"]]
