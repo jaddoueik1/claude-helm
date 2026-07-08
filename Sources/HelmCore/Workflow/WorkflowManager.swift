@@ -112,10 +112,12 @@ public final class WorkflowManager {
 
     public func rejectGate(runID: UUID, nodeID: String) {
         guard let engine = engines[runID] else { return }
+        let nr = run(id: runID)?.nodeRun(id: nodeID)
         let isOrchestrator = documents[runID]?.nodes.first { $0.id == nodeID }?.type == .orchestrator
-        let childID = run(id: runID)?.nodeRun(id: nodeID)?.childRunID
         if isOrchestrator {
-            if let childID { discardProposal(childID) }
+            // Discard only an unapproved PREVIEW (childRunID at the gate is a preview; once approved it
+            // points at the live running team, which must not be torn out by a stale/mis-timed call).
+            if nr?.status == .awaitingGate, let childID = nr?.childRunID { discardProposal(childID) }
             interpret(engine.handle(.rejectTeam(nodeID: nodeID)), runID: runID)   // routes through onFailure
         } else {
             interpret(engine.handle(.gateRejected(nodeID: nodeID)), runID: runID)   // plain manual gate: hard fail
@@ -126,7 +128,8 @@ public final class WorkflowManager {
     /// session with the user's feedback (threaded into its prompt), which proposes a revised team.
     public func reviseGate(runID: UUID, nodeID: String, feedback: String) {
         guard let engine = engines[runID] else { return }
-        if let childID = run(id: runID)?.nodeRun(id: nodeID)?.childRunID { discardProposal(childID) }
+        let nr = run(id: runID)?.nodeRun(id: nodeID)
+        if nr?.status == .awaitingGate, let childID = nr?.childRunID { discardProposal(childID) }
         interpret(engine.handle(.reviseTeam(nodeID: nodeID, feedback: feedback)), runID: runID)
     }
 

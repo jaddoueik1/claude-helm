@@ -646,6 +646,22 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertEqual(manager.run(id: runID)?.status, .completedWithSkips)   // run finalizes (not stuck .paused)
     }
 
+    func testStaleReviseRejectOnRunningOrchestratorDoesNotDiscardLiveChild() throws {
+        // A mis-timed revise/reject on an already-APPROVED orchestrator (team running) must NOT rip out
+        // the live child run — the discard applies only to an unapproved .awaitingGate preview.
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let runID = manager.startRun(document: orchDoc(), projectRoot: root, inputs: [:])
+        try writeTeam(manager, runID, node: "orch", yaml: "name: team\nnodes:\n  - id: worker\n    recipe: { prompt: go }\n")
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        manager.approveGate(runID: runID, nodeID: "orch")   // team now running
+        let liveChild = manager.run(id: runID)!.nodeRun(id: "orch")!.childRunID!
+        XCTAssertNotNil(manager.run(id: liveChild))
+        XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "orch")?.status, .running)   // NOT .awaitingGate
+        manager.reviseGate(runID: runID, nodeID: "orch", feedback: "too late")   // stale
+        manager.rejectGate(runID: runID, nodeID: "orch")                          // stale
+        XCTAssertNotNil(manager.run(id: liveChild))   // live child survives both stale calls
+    }
+
     func testOrchestratorInvalidTeamFailsViaOnFailure() {
         let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
         let runID = manager.startRun(document: orchDoc(), projectRoot: root, inputs: [:])
