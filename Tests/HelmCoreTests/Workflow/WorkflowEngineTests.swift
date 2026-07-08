@@ -571,4 +571,46 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertTrue(engine.handle(.rejectTeam(nodeID: "orch")).isEmpty)
         XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .running)
     }
+
+    func testFirstProposalPromptHasNoFeedbackBlock() {
+        let (engine, _, _) = orchEngine()
+        guard case .launch(let nl)? = engine.start().first else { return XCTFail("expected .launch") }
+        XCTAssertFalse(nl.prompt.contains("was rejected"), "first proposal has no feedback block")
+        XCTAssertTrue(nl.prompt.contains("team-orch.yaml"))
+    }
+
+    func testSecondReviseOverwritesFeedback() {
+        let (engine, _, _) = orchEngine()
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: UUID()))
+        _ = engine.handle(.reviseTeam(nodeID: "orch", feedback: "first feedback"))
+        _ = engine.handle(.sessionCompleted(sessionID: "s1"))            // re-propose
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: UUID()))
+        guard case .launch(let nl)? = engine.handle(.reviseTeam(nodeID: "orch", feedback: "second feedback")).first
+        else { return XCTFail("expected relaunch") }
+        XCTAssertTrue(nl.prompt.contains("second feedback"))
+        XCTAssertFalse(nl.prompt.contains("first feedback"), "latest feedback wins")
+    }
+
+    func testFeedbackClearedAfterApproveSoRetryHasNoStaleFeedback() {
+        // Revise (sets feedback) → re-propose → Approve → team fails at runtime → onFailure retry
+        // re-launches the orchestrator: its prompt must NOT claim the (approved) team "was rejected".
+        let doc = WorkflowDocument(name: "root", defaults: ParamSet(onFailure: .retry(5)), nodes: [
+            NodeDef(id: "orch", type: .orchestrator, recipe: Recipe(promptTemplate: "plan")),
+        ])
+        let engine = WorkflowEngine(document: doc, runID: UUID(), projectRoot: URL(fileURLWithPath: "/tmp/helm-orch"),
+                                    inputs: [:], sessionIDFactory: { "s1" })
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: UUID()))
+        _ = engine.handle(.reviseTeam(nodeID: "orch", feedback: "add tests"))
+        _ = engine.handle(.sessionCompleted(sessionID: "s1"))            // re-propose
+        let childID = UUID()
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: childID))
+        _ = engine.handle(.gateApproved(nodeID: "orch"))                 // approve → feedback cleared
+        let effects = engine.handle(.subRunFinished(childRunID: childID, success: false))   // team fails → retry
+        guard let launch = effects.first(where: { if case .launch = $0 { return true }; return false }),
+              case .launch(let nl) = launch else { return XCTFail("expected a retry .launch") }
+        XCTAssertFalse(nl.prompt.contains("was rejected"), "no stale feedback after an approved team failed")
+        XCTAssertNil(engine.run.nodeRun(id: "orch")?.rejectionFeedback)
+    }
 }

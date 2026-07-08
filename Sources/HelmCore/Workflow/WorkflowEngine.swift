@@ -98,14 +98,14 @@ public final class WorkflowEngine {
             // retry → a fresh .launch (re-run the orchestrator session).
             return run.status == .running ? effects + advance() : effects
         case .reviseTeam(let nodeID, let feedback):
-            guard node(nodeID)?.type == .orchestrator,
-                  run.nodeRun(id: nodeID)?.status == .awaitingGate,
-                  let def = node(nodeID) else { return [] }
+            guard let def = node(nodeID), def.type == .orchestrator,
+                  run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
             run.update(nodeID) { $0.rejectionFeedback = feedback }
             run.status = .running
             return launchEffect(for: def)   // re-launch the session; buildPrompt threads the feedback
         case .rejectTeam(let nodeID):
-            guard let def = node(nodeID), run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
+            guard let def = node(nodeID), def.type == .orchestrator,
+                  run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
             run.status = .running   // resume from the paused gate before applying onFailure
             let resolved = run.nodeRun(id: nodeID)?.resolvedParams ?? ParamSet()
             let effects = handleFailure(def, resolved: resolved, reason: "team rejected")
@@ -115,7 +115,7 @@ public final class WorkflowEngine {
             guard run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
             if node(nodeID)?.type == .orchestrator, let childID = run.nodeRun(id: nodeID)?.childRunID {
                 childRunToNode[childID] = nodeID   // so .subRunFinished for the team resolves to this node
-                run.update(nodeID) { $0.status = .running }
+                run.update(nodeID) { $0.status = .running; $0.rejectionFeedback = nil }   // approved → feedback no longer applies
                 run.status = .running
                 return [.startProposedRun(nodeID: nodeID, childRunID: childID, depth: depth, chain: chain)]
             }
