@@ -49,7 +49,9 @@ awaitingGate ──Approve────────▶ running (child team runs) 
 Carries the latest Revise feedback (defaulted `nil`; synthesized `Codable`; an `Optional`, so old
 `run.json`/`document.yaml` still decode). Set by `.reviseTeam`; read by `buildPrompt`; persisted (so a
 relaunch mid-revise retains provenance — though the re-launched session already captured it in its
-prompt).
+prompt). **Cleared on `.gateApproved`** — once the human approves a proposal, the "was rejected"
+narrative no longer applies, so a later runtime failure + `onFailure: retry` re-launch must not re-inject
+stale feedback claiming the (approved) team was rejected.
 
 ### 3. Engine (pure) — two new events
 
