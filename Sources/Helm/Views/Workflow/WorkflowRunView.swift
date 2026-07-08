@@ -31,6 +31,7 @@ struct WorkflowRunView: View {
                             run: run, document: document, nodeID: sel,
                             onApprove: { app.workflows.approveGate(runID: runID, nodeID: sel) },
                             onReject: { app.workflows.rejectGate(runID: runID, nodeID: sel) },
+                            onRevise: { app.workflows.reviseGate(runID: runID, nodeID: sel, feedback: $0) },
                             onOpenSession: { app.openSession(projectID: projectID(run), sessionID: $0) })
                             .frame(width: 280)
                     }

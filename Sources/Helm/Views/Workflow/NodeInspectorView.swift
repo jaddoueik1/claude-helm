@@ -9,7 +9,11 @@ struct NodeInspectorView: View {
     let nodeID: String
     var onApprove: () -> Void
     var onReject: () -> Void
+    var onRevise: (String) -> Void
     var onOpenSession: (String) -> Void   // sessionID
+
+    @State private var feedback = ""
+    private var isOrchestrator: Bool { nodeDef?.type == .orchestrator }
 
     private var nodeDef: NodeDef? { document?.nodes.first { $0.id == nodeID } }
     private var nodeRun: NodeRun? { run.nodeRun(id: nodeID) }
@@ -95,10 +99,20 @@ struct NodeInspectorView: View {
 
     private var gateBox: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Manual gate — review before proceeding", systemImage: "hand.raised.fill")
+            Label(isOrchestrator ? "Review the proposed team" : "Manual gate — review before proceeding",
+                  systemImage: "hand.raised.fill")
                 .font(.caption).foregroundStyle(Theme.warn)
+            if isOrchestrator {
+                TextField("Feedback for a revised team…", text: $feedback, axis: .vertical)
+                    .textFieldStyle(.roundedBorder).font(.caption).lineLimit(2...5)
+            }
             HStack {
                 Button("Approve", action: onApprove).buttonStyle(.helmPrimary)
+                if isOrchestrator {
+                    Button("Revise") { onRevise(feedback); feedback = "" }
+                        .buttonStyle(.helmSoft(Theme.accent))
+                        .disabled(feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
                 Button("Reject", action: onReject).buttonStyle(.helmSoft(Theme.danger))
             }
         }
