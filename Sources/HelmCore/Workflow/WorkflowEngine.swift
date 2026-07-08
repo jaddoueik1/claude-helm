@@ -97,6 +97,19 @@ public final class WorkflowEngine {
             // Skip → advance to propagate + finalize; halt → run already .failed (advance no-ops);
             // retry → a fresh .launch (re-run the orchestrator session).
             return run.status == .running ? effects + advance() : effects
+        case .reviseTeam(let nodeID, let feedback):
+            guard node(nodeID)?.type == .orchestrator,
+                  run.nodeRun(id: nodeID)?.status == .awaitingGate,
+                  let def = node(nodeID) else { return [] }
+            run.update(nodeID) { $0.rejectionFeedback = feedback }
+            run.status = .running
+            return launchEffect(for: def)   // re-launch the session; buildPrompt threads the feedback
+        case .rejectTeam(let nodeID):
+            guard let def = node(nodeID), run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
+            let resolved = run.nodeRun(id: nodeID)?.resolvedParams ?? ParamSet()
+            let effects = handleFailure(def, resolved: resolved, reason: "team rejected")
+            // Skip → advance to propagate + finalize; halt → run already .failed; retry → a fresh .launch.
+            return run.status == .running ? effects + advance() : effects
         case .gateApproved(let nodeID):
             guard run.nodeRun(id: nodeID)?.status == .awaitingGate else { return [] }
             if node(nodeID)?.type == .orchestrator, let childID = run.nodeRun(id: nodeID)?.childRunID {
@@ -314,6 +327,13 @@ public final class WorkflowEngine {
             optional `needs:` list, and a `recipe` with a `skill` or `prompt`). Write that YAML to the \
             absolute path `\(teamPath(def.id))`.
             """
+            if let feedback = run.nodeRun(id: def.id)?.rejectionFeedback, !feedback.isEmpty {
+                prompt += """
+                \n\nYour PREVIOUS proposal (at `\(teamPath(def.id))`) was rejected with this feedback: \
+                \(feedback)
+                Read that file, revise the team accordingly, and write the updated YAML to the same path.
+                """
+            }
         }
         prompt += "\n\nRemember: end this step by calling the `helm_complete` tool with your task_id (given in your system prompt)."
         return prompt

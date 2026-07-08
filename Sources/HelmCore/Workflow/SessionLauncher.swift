@@ -57,6 +57,8 @@ public enum EngineEvent: Sendable, Equatable {
     case subRunFinished(childRunID: UUID, success: Bool)
     case teamProposed(nodeID: String, childRunID: UUID)
     case teamInvalid(nodeID: String, reason: String)
+    case reviseTeam(nodeID: String, feedback: String)
+    case rejectTeam(nodeID: String)
     case gateApproved(nodeID: String)
     case gateRejected(nodeID: String)
 }

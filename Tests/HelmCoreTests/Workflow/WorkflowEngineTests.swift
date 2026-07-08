@@ -516,4 +516,58 @@ final class WorkflowEngineTests: XCTestCase {
         XCTAssertEqual(engine.run.status, .completedWithSkips)   // sole node skipped
         XCTAssertTrue(effects.contains { if case .finished(let ok) = $0 { ok } else { false } })
     }
+
+    func testReviseTeamRelaunchesWithFeedback() {
+        let (engine, _, _) = orchEngine()
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: UUID()))   // → .awaitingGate
+        let effects = engine.handle(.reviseTeam(nodeID: "orch", feedback: "add a test step"))
+        guard case .launch(let nl)? = effects.first else { return XCTFail("expected relaunch .launch") }
+        XCTAssertEqual(nl.nodeID, "orch")
+        XCTAssertTrue(nl.prompt.contains("add a test step"), "feedback must be in the prompt")
+        XCTAssertTrue(nl.prompt.contains("team-orch.yaml"), "team path must be in the prompt")
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .running)
+        XCTAssertEqual(engine.run.status, .running)
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.rejectionFeedback, "add a test step")
+    }
+
+    func testReviseThenSessionCompletionReproposes() {
+        let (engine, _, _) = orchEngine()
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: UUID()))
+        guard case .launch(let nl)? = engine.handle(.reviseTeam(nodeID: "orch", feedback: "fix it")).first
+        else { return XCTFail("expected relaunch") }
+        let effects = engine.handle(.sessionCompleted(sessionID: nl.sessionID))
+        XCTAssertTrue(effects.contains { if case .proposeTeam = $0 { return true }; return false })
+    }
+
+    func testRejectTeamRoutesThroughOnFailureDefaultFails() {
+        let (engine, _, _) = orchEngine()
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: UUID()))
+        _ = engine.handle(.rejectTeam(nodeID: "orch"))
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .failed)
+        XCTAssertEqual(engine.run.status, .failed)
+    }
+
+    func testRejectTeamSkipUnderSkipPolicy() {
+        let doc = WorkflowDocument(name: "root", defaults: ParamSet(onFailure: .skip), nodes: [
+            NodeDef(id: "orch", type: .orchestrator, recipe: Recipe(promptTemplate: "plan")),
+        ])
+        let engine = WorkflowEngine(document: doc, runID: UUID(), projectRoot: URL(fileURLWithPath: "/tmp/helm-orch"),
+                                    inputs: [:], sessionIDFactory: { "s1" })
+        _ = engine.start(); _ = engine.handle(.sessionCompleted(sessionID: "s1"))
+        _ = engine.handle(.teamProposed(nodeID: "orch", childRunID: UUID()))
+        _ = engine.handle(.rejectTeam(nodeID: "orch"))
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .skipped)
+        XCTAssertNotEqual(engine.run.status, .failed)
+    }
+
+    func testReviseAndRejectAreNoOpsWhenNotAwaitingGate() {
+        let (engine, _, _) = orchEngine()
+        _ = engine.start()   // orch is .running (its session), NOT .awaitingGate
+        XCTAssertTrue(engine.handle(.reviseTeam(nodeID: "orch", feedback: "x")).isEmpty)
+        XCTAssertTrue(engine.handle(.rejectTeam(nodeID: "orch")).isEmpty)
+        XCTAssertEqual(engine.run.nodeRun(id: "orch")?.status, .running)
+    }
 }
