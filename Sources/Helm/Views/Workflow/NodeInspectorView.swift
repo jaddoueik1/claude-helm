@@ -11,9 +11,16 @@ struct NodeInspectorView: View {
     var onReject: () -> Void
     var onRevise: (String) -> Void
     var onOpenSession: (String) -> Void   // sessionID
+    var teamProjection: TeamProjection? = nil
 
     @State private var feedback = ""
     private var isOrchestrator: Bool { nodeDef?.type == .orchestrator }
+
+    private func projectionText(_ p: TeamProjection) -> String {
+        let count = "\(p.hasNested ? "≥" : "")\(p.adds)"
+        if let cap = p.cap { return "Team adds \(count) agents · subtree \(p.used)/\(cap)" }
+        return "Team adds \(count) agents"
+    }
 
     private var nodeDef: NodeDef? { document?.nodes.first { $0.id == nodeID } }
     private var nodeRun: NodeRun? { run.nodeRun(id: nodeID) }
@@ -102,6 +109,11 @@ struct NodeInspectorView: View {
             Label(isOrchestrator ? "Review the proposed team" : "Manual gate — review before proceeding",
                   systemImage: "hand.raised.fill")
                 .font(.caption).foregroundStyle(Theme.warn)
+            if let proj = teamProjection {
+                Text(projectionText(proj))
+                    .font(.caption2).monospacedDigit()
+                    .foregroundStyle(proj.overBudget ? Theme.danger : Theme.textSecondary)
+            }
             if isOrchestrator {
                 TextField("Feedback for a revised team…", text: $feedback, axis: .vertical)
                     .textFieldStyle(.roundedBorder).font(.caption).lineLimit(2...5)

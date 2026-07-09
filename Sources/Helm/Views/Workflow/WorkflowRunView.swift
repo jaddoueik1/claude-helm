@@ -32,7 +32,8 @@ struct WorkflowRunView: View {
                             onApprove: { app.workflows.approveGate(runID: runID, nodeID: sel) },
                             onReject: { app.workflows.rejectGate(runID: runID, nodeID: sel) },
                             onRevise: { app.workflows.reviseGate(runID: runID, nodeID: sel, feedback: $0) },
-                            onOpenSession: { app.openSession(projectID: projectID(run), sessionID: $0) })
+                            onOpenSession: { app.openSession(projectID: projectID(run), sessionID: $0) },
+                            teamProjection: app.workflows.teamAgentProjection(runID: runID, nodeID: sel))
                             .id(sel)   // reset per-node inspector @State (e.g. Revise feedback) on selection change
                             .frame(width: 280)
                     }
