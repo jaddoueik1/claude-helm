@@ -777,4 +777,48 @@ final class WorkflowManagerTests: XCTestCase {
         XCTAssertEqual(manager.run(id: runID)?.nodeRun(id: "wf")?.status, .failed)
         XCTAssertNotNil(manager.run(id: childID))   // finished child NOT discarded
     }
+
+    func testTeamAgentProjectionFlatTeam() throws {
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let runID = manager.startRun(document: orchDoc(ParamSet(budget: Budget(maxAgents: 5))), projectRoot: root, inputs: [:])
+        try writeTeam(manager, runID, node: "orch", yaml: "name: team\nnodes:\n  - id: a\n    recipe: { prompt: a }\n  - id: b\n    recipe: { prompt: b }\n  - id: c\n    recipe: { prompt: c }\n")
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        let proj = manager.teamAgentProjection(runID: runID, nodeID: "orch")!
+        XCTAssertEqual(proj.adds, 3)
+        XCTAssertFalse(proj.hasNested)
+        XCTAssertEqual(proj.used, 1)   // the orchestrator's planning session
+        XCTAssertEqual(proj.cap, 5)
+        XCTAssertFalse(proj.overBudget)
+    }
+
+    func testTeamAgentProjectionOverBudget() throws {
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let runID = manager.startRun(document: orchDoc(ParamSet(budget: Budget(maxAgents: 2))), projectRoot: root, inputs: [:])
+        try writeTeam(manager, runID, node: "orch", yaml: "name: team\nnodes:\n  - id: a\n    recipe: { prompt: a }\n  - id: b\n    recipe: { prompt: b }\n  - id: c\n    recipe: { prompt: c }\n")
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        let proj = manager.teamAgentProjection(runID: runID, nodeID: "orch")!
+        XCTAssertEqual(proj.adds, 3)
+        XCTAssertEqual(proj.used, 1)
+        XCTAssertEqual(proj.cap, 2)
+        XCTAssertTrue(proj.overBudget)   // 1 + 3 > 2
+    }
+
+    func testTeamAgentProjectionCountsDirectAndFlagsNested() throws {
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let runID = manager.startRun(document: orchDoc(), projectRoot: root, inputs: [:])
+        try writeTeam(manager, runID, node: "orch", yaml: "name: team\nnodes:\n  - id: s\n    recipe: { prompt: s }\n  - id: w\n    type: workflow\n    workflow: sub\n  - id: o\n    type: orchestrator\n    recipe: { prompt: plan }\n")
+        manager.completeByToken(manager.run(id: runID)!.nodeRun(id: "orch")!.completionToken!)
+        let proj = manager.teamAgentProjection(runID: runID, nodeID: "orch")!
+        XCTAssertEqual(proj.adds, 2)      // session + orchestrator (a .workflow node launches no session directly)
+        XCTAssertTrue(proj.hasNested)     // .workflow + .orchestrator spawn subtrees → adds is a lower bound
+        XCTAssertNil(proj.cap)            // orchDoc() has no budget
+        XCTAssertFalse(proj.overBudget)
+    }
+
+    func testTeamAgentProjectionNilWhenNotAtGate() {
+        let manager = WorkflowManager(launcher: FakeSessionLauncher(projectRoot: root))
+        let runID = manager.startRun(document: orchDoc(), projectRoot: root, inputs: [:])
+        // orchestrator still running its session; no proposal yet
+        XCTAssertNil(manager.teamAgentProjection(runID: runID, nodeID: "orch"))
+    }
 }

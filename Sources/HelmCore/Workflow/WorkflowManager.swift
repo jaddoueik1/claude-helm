@@ -1,6 +1,18 @@
 import Foundation
 import Observation
 
+/// A pre-approval estimate of a proposed team's agent cost vs. the subtree budget (slice C).
+/// `adds` counts nodes that launch a session directly (`.session` + `.orchestrator`); `hasNested` is
+/// true when the team also contains subtree-spawning nodes (`.workflow`/`.orchestrator`), so `adds` is
+/// then a lower bound.
+public struct TeamProjection: Sendable, Equatable {
+    public let adds: Int
+    public let hasNested: Bool
+    public let used: Int
+    public let cap: Int?
+    public var overBudget: Bool { cap.map { used + adds > $0 } ?? false }
+}
+
 /// Drives one or more `WorkflowEngine`s against a real (or fake) `SessionLauncher`,
 /// persists each run to `run.json`, and exposes run state for the UI. Pure of
 /// AppKit — the app injects a concrete launcher and forwards gate events. Node
@@ -162,6 +174,18 @@ public final class WorkflowManager {
     /// Live agent usage for a root run's subtree: sessions launched vs the cap (`nil` = no cap).
     public func agentUsage(_ rootID: UUID) -> (used: Int, cap: Int?) {
         (agentsLaunched[rootID] ?? 0, agentCap[rootID])
+    }
+
+    /// Pre-approval agent-budget projection for an orchestrator node's *proposed* team, or `nil` when
+    /// the node is not an orchestrator awaiting its gate with a parsed proposal.
+    public func teamAgentProjection(runID: UUID, nodeID: String) -> TeamProjection? {
+        guard documents[runID]?.nodes.first(where: { $0.id == nodeID })?.type == .orchestrator,
+              let nr = run(id: runID)?.nodeRun(id: nodeID), nr.status == .awaitingGate,
+              let childID = nr.childRunID, let team = documents[childID] else { return nil }
+        let adds = team.nodes.filter { $0.type == .session || $0.type == .orchestrator }.count
+        let hasNested = team.nodes.contains { $0.type == .workflow || $0.type == .orchestrator }
+        let usage = agentUsage(rootRunID(runID))
+        return TeamProjection(adds: adds, hasNested: hasNested, used: usage.used, cap: usage.cap)
     }
 
     /// Budget breach: tear down the whole subtree. The breaching node + the root run get `reason`;
