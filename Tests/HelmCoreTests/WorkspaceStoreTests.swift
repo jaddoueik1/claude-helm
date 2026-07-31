@@ -109,4 +109,152 @@ final class WorkspaceStoreTests: XCTestCase {
         let store = WorkspaceStore(fileURL: tempURL())
         XCTAssertTrue(store.spaces.isEmpty)
     }
+
+    func testAddProjectRunsPlatformDetection() {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("helm-ws-proj-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try? "".write(to: dir.appendingPathComponent("settings.gradle"), atomically: true, encoding: .utf8)
+        try? "".write(to: dir.appendingPathComponent("build.gradle"), atomically: true, encoding: .utf8)
+
+        let store = WorkspaceStore(fileURL: tempURL())
+        let space = store.addSpace(name: "S")
+        let project = store.addProject(path: dir.path, toSpace: space.id)
+        XCTAssertEqual(project?.detectedPlatforms, [.android])
+        XCTAssertNotNil(project?.platformDetectedAt)
+    }
+
+    func testRescanPlatformUpdatesExistingProject() {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("helm-ws-rescan-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = WorkspaceStore(fileURL: tempURL())
+        let space = store.addSpace(name: "S")
+        let project = store.addProject(path: dir.path, toSpace: space.id)!
+        XCTAssertEqual(project.detectedPlatforms, [])
+
+        // Markers appear after the project was already added to Helm.
+        try? FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true)
+
+        store.rescanPlatform(id: project.id)
+        XCTAssertEqual(store.spaces.first?.projects.first?.detectedPlatforms, [.ios])
+    }
+
+    func testBackfillPlatformDetectionFillsNeverScannedProjects() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("helm-ws-backfill-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Hand-write a workspace.json in the pre-feature shape: no detectedPlatforms key at all.
+        let json = """
+        {
+            "version": 1,
+            "spaces": [
+                {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "name": "S",
+                    "symbol": "folder",
+                    "projects": [
+                        {
+                            "id": "22222222-2222-2222-2222-222222222222",
+                            "name": "Proj",
+                            "path": "\(dir.path)",
+                            "addedAt": "2026-01-01T00:00:00Z"
+                        }
+                    ]
+                }
+            ]
+        }
+        """
+        let url = tempURL()
+        try json.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let store = WorkspaceStore(fileURL: url)
+        XCTAssertNil(store.spaces.first?.projects.first?.detectedPlatforms)
+
+        store.backfillPlatformDetection()
+        XCTAssertEqual(store.spaces.first?.projects.first?.detectedPlatforms, [.ios])
+    }
+
+    func testBackfillPlatformDetectionSkipsAlreadyScannedProjects() throws {
+        // Directory now has Android markers, but the saved project already has an EMPTY
+        // (not nil) detectedPlatforms — i.e. it was already scanned once and found nothing.
+        // Backfill must leave it alone; that's what rescan is for.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("helm-ws-backfill-skip-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? "".write(to: dir.appendingPathComponent("settings.gradle"), atomically: true, encoding: .utf8)
+        try? "".write(to: dir.appendingPathComponent("build.gradle"), atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let json = """
+        {
+            "version": 1,
+            "spaces": [
+                {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "name": "S",
+                    "symbol": "folder",
+                    "projects": [
+                        {
+                            "id": "22222222-2222-2222-2222-222222222222",
+                            "name": "Proj",
+                            "path": "\(dir.path)",
+                            "addedAt": "2026-01-01T00:00:00Z",
+                            "detectedPlatforms": [],
+                            "platformDetectedAt": "2026-01-01T00:00:00Z"
+                        }
+                    ]
+                }
+            ]
+        }
+        """
+        let url = tempURL()
+        try json.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let store = WorkspaceStore(fileURL: url)
+        store.backfillPlatformDetection()
+        XCTAssertEqual(store.spaces.first?.projects.first?.detectedPlatforms, [])
+    }
+
+    func testBackfillPlatformDetectionSkipsMissingDirectories() throws {
+        // Never-scanned project whose directory doesn't currently exist (e.g. an unmounted
+        // drive) — backfill must leave it `nil` so a later launch can retry.
+        let missingPath = "/tmp/helm-does-not-exist-\(UUID().uuidString)"
+        let json = """
+        {
+            "version": 1,
+            "spaces": [
+                {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "name": "S",
+                    "symbol": "folder",
+                    "projects": [
+                        {
+                            "id": "22222222-2222-2222-2222-222222222222",
+                            "name": "Proj",
+                            "path": "\(missingPath)",
+                            "addedAt": "2026-01-01T00:00:00Z"
+                        }
+                    ]
+                }
+            ]
+        }
+        """
+        let url = tempURL()
+        try json.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let store = WorkspaceStore(fileURL: url)
+        store.backfillPlatformDetection()
+        XCTAssertNil(store.spaces.first?.projects.first?.detectedPlatforms)
+    }
 }

@@ -110,10 +110,12 @@ public final class WorkspaceStore {
         guard let idx = spaces.firstIndex(where: { $0.id == spaceID }) else { return nil }
         let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
         if spaces[idx].projects.contains(where: { $0.path == standardized }) { return nil }
-        let project = Project(
+        var project = Project(
             name: name ?? URL(fileURLWithPath: standardized).lastPathComponent,
             path: standardized
         )
+        project.detectedPlatforms = PlatformDetectionService.detect(at: standardized)
+        project.platformDetectedAt = Date()
         spaces[idx].projects.append(project)
         save()
         return project
@@ -158,6 +160,40 @@ public final class WorkspaceStore {
                 return
             }
         }
+    }
+
+    /// Re-runs platform detection for one project (manual rescan, e.g. after the user adds
+    /// Android/iOS marker files following the initial add). A no-op if the directory is
+    /// currently missing (e.g. an unmounted drive) — leaves the prior result untouched rather
+    /// than overwriting it with an empty scan.
+    public func rescanPlatform(id: Project.ID) {
+        for i in spaces.indices {
+            if let j = spaces[i].projects.firstIndex(where: { $0.id == id }) {
+                guard spaces[i].projects[j].exists else { return }
+                spaces[i].projects[j].detectedPlatforms = PlatformDetectionService.detect(at: spaces[i].projects[j].path)
+                spaces[i].projects[j].platformDetectedAt = Date()
+                save()
+                return
+            }
+        }
+    }
+
+    /// Runs platform detection for any project that has never been scanned
+    /// (`detectedPlatforms == nil` — persisted before this feature existed) and whose directory
+    /// currently exists (a missing directory is left `nil` so a later launch can retry once it
+    /// reappears). Call once at startup. Cheap (filesystem checks only), so this runs
+    /// synchronously.
+    public func backfillPlatformDetection() {
+        var changed = false
+        for i in spaces.indices {
+            for j in spaces[i].projects.indices {
+                guard spaces[i].projects[j].detectedPlatforms == nil, spaces[i].projects[j].exists else { continue }
+                spaces[i].projects[j].detectedPlatforms = PlatformDetectionService.detect(at: spaces[i].projects[j].path)
+                spaces[i].projects[j].platformDetectedAt = Date()
+                changed = true
+            }
+        }
+        if changed { save() }
     }
 
     // MARK: - Lookup
