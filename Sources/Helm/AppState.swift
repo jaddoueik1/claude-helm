@@ -82,6 +82,11 @@ final class AppState {
 
     /// Path to the `graphify` binary (for per-space knowledge graphs), if found.
     var graphifyPath: String?
+    /// Root of the detected Android SDK (e.g. `~/Library/Android/sdk`), if found.
+    var androidSDKPath: String?
+    /// Derived from `androidSDKPath`; nil if the SDK itself wasn't found.
+    var adbPath: String? { androidSDKPath.map { "\($0)/platform-tools/adb" } }
+    var emulatorPath: String? { androidSDKPath.map { "\($0)/emulator/emulator" } }
     /// Knowledge-graph status per space.
     var kgStatuses: [UUID: KGStatus] = [:]
     /// Spaces whose knowledge graph is currently building.
@@ -186,6 +191,7 @@ final class AppState {
         environmentResolved = true
         graphifyPath = await Task.detached(priority: .utility) { AppState.resolveGraphify(env: env.environment) }.value
         ngrokPath = await Task.detached(priority: .utility) { AppState.resolveNgrok(env: env.environment) }.value
+        androidSDKPath = await Task.detached(priority: .utility) { AppState.resolveAndroidSDK(env: env.environment) }.value
         loadKGStatuses()
         loadPush()
         refreshAllDashboard()
@@ -241,6 +247,16 @@ final class AppState {
         let probe = ProcessRunner.run(executable: shell, arguments: ["-lic", "command -v ngrok"], environment: env)
         let path = probe.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         return (probe.succeeded && FileManager.default.isExecutableFile(atPath: path)) ? path : nil
+    }
+
+    nonisolated private static func resolveAndroidSDK(env: [String: String], explicitPath: String? = nil) -> String? {
+        if let explicitPath, !explicitPath.isEmpty, FileManager.default.fileExists(atPath: explicitPath) {
+            return explicitPath
+        }
+        if let home = env["ANDROID_HOME"], FileManager.default.fileExists(atPath: home) { return home }
+        if let root = env["ANDROID_SDK_ROOT"], FileManager.default.fileExists(atPath: root) { return root }
+        let defaultPath = "\(FileManager.default.homeDirectoryForCurrentUser.path)/Library/Android/sdk"
+        return FileManager.default.fileExists(atPath: defaultPath) ? defaultPath : nil
     }
 
     // Snapshot of state for the phone.
@@ -474,6 +490,11 @@ final class AppState {
         let env = ShellEnvironment.resolve(explicitClaudePath: path?.isEmpty == true ? nil : path)
         sessions.environment = env
         claudePath = env.claudePath
+    }
+
+    func setAndroidSDKPath(_ path: String?) {
+        androidSDKPath = AppState.resolveAndroidSDK(
+            env: sessions.environment.environment, explicitPath: path?.isEmpty == true ? nil : path)
     }
 
     // MARK: - Selection helpers
