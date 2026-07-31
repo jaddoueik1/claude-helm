@@ -119,4 +119,37 @@ public enum ProcessRunner {
             }
         }
     }
+
+    /// Runs a command to completion and returns raw stdout bytes, unlike `run`/`runAsync` which
+    /// decode stdout as UTF-8 (and would corrupt binary output, e.g. PNG image data).
+    public static func runAsyncBinary(
+        executable: String,
+        arguments: [String],
+        currentDirectory: String? = nil,
+        environment: [String: String]? = nil
+    ) async -> Data {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: executable)
+                process.arguments = arguments
+                if let currentDirectory {
+                    process.currentDirectoryURL = URL(fileURLWithPath: currentDirectory)
+                }
+                if let environment {
+                    process.environment = environment
+                }
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                process.standardError = FileHandle.nullDevice
+                guard (try? process.run()) != nil else {
+                    continuation.resume(returning: Data())
+                    return
+                }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                continuation.resume(returning: data)
+            }
+        }
+    }
 }
