@@ -20,8 +20,11 @@ public enum AndroidEmulatorService {
 
     /// Parses `adb shell wm size` output, e.g. "Physical size: 1080x2400".
     public static func parseScreenSize(_ output: String) -> (width: Int, height: Int)? {
-        guard let range = output.range(of: "size:") else { return nil }
-        let dims = output[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = output.range(of: "Physical size:") else { return nil }
+        let afterColon = output[range.upperBound...]
+        // Extract just this line (up to the next newline or end of string)
+        let lineEnd = afterColon.range(of: "\n")?.lowerBound ?? afterColon.endIndex
+        let dims = String(afterColon[..<lineEnd]).trimmingCharacters(in: .whitespaces)
         let parts = dims.split(separator: "x")
         guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]) else { return nil }
         return (w, h)

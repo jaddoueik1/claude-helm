@@ -75,4 +75,16 @@ final class AndroidEmulatorServiceTests: XCTestCase {
         XCTAssertEqual(point.x, 0)
         XCTAssertEqual(point.y, 0)
     }
+
+    func testParseScreenSizeIgnoresOverrideSize() {
+        let size = AndroidEmulatorService.parseScreenSize("Physical size: 1080x2340\nOverride size: 1080x2160\n")
+        XCTAssertEqual(size?.width, 1080)
+        XCTAssertEqual(size?.height, 2340)
+    }
+
+    func testTextArgumentsEscapesNewlinesAndSpaces() {
+        XCTAssertEqual(
+            AndroidEmulatorService.textArguments("hello\nworld test"),
+            ["shell", "input", "text", "hello%sworld%stest"])
+    }
 }
