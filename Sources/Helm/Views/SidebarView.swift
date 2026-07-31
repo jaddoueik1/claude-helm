@@ -138,6 +138,15 @@ struct SidebarView: View {
                 statusDot(project).frame(width: 14)
                 Text(project.name).lineLimit(1)
                     .foregroundStyle(project.exists ? Theme.textPrimary : Theme.danger)
+                if let platforms = project.detectedPlatforms, !platforms.isEmpty {
+                    HStack(spacing: 3) {
+                        ForEach(platforms.sorted(by: { $0.rawValue < $1.rawValue }), id: \.self) { platform in
+                            Image(systemName: platform.symbolName)
+                                .font(.system(size: 9))
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                    }
+                }
                 Spacer(minLength: 4)
                 if live > 0 {
                     Text("\(live)").font(.caption2.monospacedDigit().bold())
