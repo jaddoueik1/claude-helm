@@ -67,6 +67,12 @@ struct ProjectDetailView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.textTertiary)
                     .help("Edit project")
+                    Button { app.workspace.rescanPlatform(id: project.id) } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.textTertiary)
+                    .help("Rescan Android/iOS platform detection")
                 }
                 if let description = project.description, !description.isEmpty {
                     Text(description)
@@ -78,6 +84,17 @@ struct ProjectDetailView: View {
                     .lineLimit(1).truncationMode(.middle)
             }
             Spacer()
+            if let platforms = project.detectedPlatforms, !platforms.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(platforms.sorted(by: { $0.rawValue < $1.rawValue }), id: \.self) { platform in
+                        Label(platform.displayName, systemImage: platform.symbolName)
+                            .font(.caption.weight(.medium)).foregroundStyle(Theme.textSecondary)
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(Capsule().fill(Theme.surfaceHover))
+                            .overlay(Capsule().stroke(Theme.stroke))
+                    }
+                }
+            }
             if let git = app.gitStatuses[project.id], git.isRepository {
                 Label(git.branch ?? "—", systemImage: "arrow.triangle.branch")
                     .font(.caption.weight(.medium)).foregroundStyle(Theme.textSecondary)
