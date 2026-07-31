@@ -166,6 +166,7 @@ final class AppState {
 
     /// Resolves the shell environment off the main actor, then wires it in.
     func bootstrap() async {
+        workspace.backfillPlatformDetection()
         if remoteServer == nil { remoteServer = RemoteServer(app: self) }
         HookBridge.install(token: remoteServer!.token, port: remoteServer!.port)
         // The local listener is load-bearing for workflow completion — the `helm_complete`
