@@ -21,9 +21,11 @@ final class EmulatorController {
     private(set) var bootState: BootState = .notRunning
     private(set) var bootedAVD: String?
     private(set) var deviceSize: (width: Int, height: Int)?
+    private(set) var currentFrame: CGImage?
 
     private var process: Process?
     private var bootPollTask: Task<Void, Never>?
+    private var mirrorTask: Task<Void, Never>?
 
     /// Launches `<emulatorPath> -avd <avd>` and polls `adb shell getprop sys.boot_completed`
     /// until boot finishes, then caches the device's screen resolution via `adb shell wm size`.
@@ -80,6 +82,35 @@ final class EmulatorController {
         resetState()
     }
 
+    /// Starts polling `adb exec-out screencap -p` (~2 fps) and publishing decoded frames to
+    /// `currentFrame`. A no-op if already mirroring or not booted. Call when the Emulator tab
+    /// becomes visible; pair with `stopMirroring()` when it's hidden — the emulator process
+    /// itself is unaffected either way.
+    func startMirroring(adbPath: String) {
+        guard bootState == .ready, mirrorTask == nil else { return }
+        mirrorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let data = await ProcessRunner.runAsyncBinary(
+                    executable: adbPath, arguments: ["exec-out", "screencap", "-p"])
+                if let image = EmulatorController.decodeImage(data) {
+                    guard let self, !Task.isCancelled else { return }
+                    self.currentFrame = image
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
+    func stopMirroring() {
+        mirrorTask?.cancel()
+        mirrorTask = nil
+    }
+
+    private static func decodeImage(_ data: Data) -> CGImage? {
+        guard !data.isEmpty else { return nil }
+        return NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
     /// Called when `process`'s `terminationHandler` fires. Guards against a stale callback
     /// from a *previous* process firing after `boot()` has already replaced `self.process`
     /// with a new one (e.g. `stop()` followed immediately by `boot()`).
@@ -88,14 +119,16 @@ final class EmulatorController {
         resetState()
     }
 
-    /// Cancels the boot poll task, terminates and clears the process, and resets boot state.
-    /// Shared by `stop()`, `handleProcessTermination()`, and the boot-timeout path so the
-    /// three cleanup paths can't drift apart as more state is added.
+    /// Cancels the boot poll task, terminates and clears the process, stops mirroring, and
+    /// resets boot state. Shared by `stop()`, `handleProcessTermination()`, and the boot-timeout
+    /// path so the cleanup paths can't drift apart as more state is added.
     private func resetState(to finalState: BootState = .notRunning) {
         bootPollTask?.cancel()
         bootPollTask = nil
         process?.terminate()
         process = nil
+        stopMirroring()
+        currentFrame = nil
         bootState = finalState
         bootedAVD = nil
         deviceSize = nil
