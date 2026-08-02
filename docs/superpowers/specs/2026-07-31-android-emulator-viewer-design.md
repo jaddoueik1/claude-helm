@@ -157,6 +157,18 @@ All via `adb shell input ...`, argument-building as pure/testable functions on
   loop runs.
 - **User quits Helm while an emulator is running** — the emulator process is not a child Helm needs to
   reap; it's left running, exactly like it would be if launched outside Helm.
+- **Rescanning platform detection while an emulator is booted** — if a rescan removes `.android` from
+  `detectedPlatforms` while the project's Emulator tab is open, the tab and pane disappear immediately
+  (`ProjectDetailView.isAndroidProject`), and the underlying `EmulatorController` is stopped via a
+  `.onChange(of: isAndroidProject)` hook — it does not keep running orphaned in the background.
+- **Known limitation — device rotation.** `EmulatorController.deviceSize` is cached once at boot from
+  `adb shell wm size` (the device's native/physical resolution) and does not update if the emulator is
+  rotated afterward, while `currentFrame`'s pixel dimensions *do* reflect the live, possibly-rotated
+  screencap. `AndroidEmulatorService.devicePoint(...)` letterboxes correctly against the live frame's
+  aspect ratio, but its final scale-to-device-pixels step uses the stale, unrotated `deviceSize` — so
+  taps/swipes on a rotated device can land at transposed/incorrect coordinates. Not fixed in Phase 2;
+  a future fix would re-derive orientation per frame (e.g. re-run `wm size` alongside each screencap
+  poll, or infer rotation from the live frame's aspect ratio vs. the cached portrait dimensions).
 
 ## Testing
 
