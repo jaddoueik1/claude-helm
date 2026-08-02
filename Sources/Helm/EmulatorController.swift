@@ -106,6 +106,30 @@ final class EmulatorController {
         mirrorTask = nil
     }
 
+    // MARK: - Input forwarding
+
+    func tap(x: Int, y: Int, adbPath: String) {
+        Task {
+            _ = await ProcessRunner.runAsync(
+                executable: adbPath, arguments: AndroidEmulatorService.tapArguments(x: x, y: y))
+        }
+    }
+
+    func swipe(from: (x: Int, y: Int), to: (x: Int, y: Int), adbPath: String) {
+        Task {
+            _ = await ProcessRunner.runAsync(
+                executable: adbPath,
+                arguments: AndroidEmulatorService.swipeArguments(x1: from.x, y1: from.y, x2: to.x, y2: to.y))
+        }
+    }
+
+    func typeText(_ text: String, adbPath: String) {
+        Task {
+            _ = await ProcessRunner.runAsync(
+                executable: adbPath, arguments: AndroidEmulatorService.textArguments(text))
+        }
+    }
+
     private static func decodeImage(_ data: Data) -> CGImage? {
         guard !data.isEmpty else { return nil }
         return NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
