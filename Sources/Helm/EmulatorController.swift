@@ -29,16 +29,20 @@ final class EmulatorController {
     /// until boot finishes, then caches the device's screen resolution via `adb shell wm size`.
     func boot(avd: String, emulatorPath: String, adbPath: String) {
         guard bootState == .notRunning || isFailed else { return }
+        // A prior attempt may have left a process behind (e.g. a timed-out boot):
+        // clean it up before starting a fresh one.
+        if process != nil {
+            resetState()
+        }
         bootState = .booting
-        bootedAVD = avd
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: emulatorPath)
         process.arguments = ["-avd", avd]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        process.terminationHandler = { [weak self] _ in
-            Task { @MainActor in self?.handleProcessTermination() }
+        process.terminationHandler = { [weak self] terminatedProcess in
+            Task { @MainActor in self?.handleProcessTermination(for: terminatedProcess) }
         }
         do {
             try process.run()
@@ -47,6 +51,7 @@ final class EmulatorController {
             return
         }
         self.process = process
+        bootedAVD = avd
 
         bootPollTask = Task { [weak self] in
             guard let self else { return }
@@ -60,7 +65,7 @@ final class EmulatorController {
                 }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
-            self.bootState = .failed("emulator did not finish booting")
+            self.resetState(to: .failed("emulator did not finish booting"))
         }
     }
 
@@ -72,20 +77,26 @@ final class EmulatorController {
 
     /// Stops the emulator process and resets to `.notRunning`.
     func stop() {
+        resetState()
+    }
+
+    /// Called when `process`'s `terminationHandler` fires. Guards against a stale callback
+    /// from a *previous* process firing after `boot()` has already replaced `self.process`
+    /// with a new one (e.g. `stop()` followed immediately by `boot()`).
+    private func handleProcessTermination(for terminatedProcess: Process) {
+        guard terminatedProcess === process else { return }
+        resetState()
+    }
+
+    /// Cancels the boot poll task, terminates and clears the process, and resets boot state.
+    /// Shared by `stop()`, `handleProcessTermination()`, and the boot-timeout path so the
+    /// three cleanup paths can't drift apart as more state is added.
+    private func resetState(to finalState: BootState = .notRunning) {
         bootPollTask?.cancel()
         bootPollTask = nil
         process?.terminate()
         process = nil
-        bootState = .notRunning
-        bootedAVD = nil
-        deviceSize = nil
-    }
-
-    private func handleProcessTermination() {
-        process = nil
-        bootPollTask?.cancel()
-        bootPollTask = nil
-        bootState = .notRunning
+        bootState = finalState
         bootedAVD = nil
         deviceSize = nil
     }
