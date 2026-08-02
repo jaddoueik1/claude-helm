@@ -180,6 +180,11 @@ struct ProjectDetailView: View {
         }
         .onChange(of: app.detailTab) { _, t in if t == .editor { editorOpened = true } }
         .onChange(of: project.id) { _, _ in editorOpened = false }
+        .onChange(of: isAndroidProject) { _, isAndroid in
+            if !isAndroid, let controller = app.emulators[project.id] {
+                controller.stop()
+            }
+        }
     }
 }
 
