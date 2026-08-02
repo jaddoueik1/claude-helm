@@ -108,11 +108,17 @@ struct ProjectDetailView: View {
 
     // MARK: - Tab bar
 
+    private var visibleTabs: [AppState.DetailTab] {
+        AppState.DetailTab.allCases.filter { tab in
+            tab != .emulator || project.detectedPlatforms?.contains(.android) == true
+        }
+    }
+
     @ViewBuilder
     private var tabBar: some View {
         @Bindable var app = app
         HStack(spacing: 6) {
-            ForEach(AppState.DetailTab.allCases) { tab in
+            ForEach(visibleTabs) { tab in
                 let selected = app.detailTab == tab
                 Button { app.detailTab = tab } label: {
                     Label(tab.rawValue, systemImage: tab.symbol)
@@ -153,7 +159,7 @@ struct ProjectDetailView: View {
             case .browser:
                 BrowserPane(project: project)
             case .emulator:
-                Color.clear
+                EmulatorPane(project: project)
             }
             // The editor is created the first time its tab is opened, then kept mounted
             // (hidden when another tab is active) so switching away never reloads Monaco.
