@@ -108,9 +108,13 @@ struct ProjectDetailView: View {
 
     // MARK: - Tab bar
 
+    private var isAndroidProject: Bool {
+        project.detectedPlatforms?.contains(.android) == true
+    }
+
     private var visibleTabs: [AppState.DetailTab] {
         AppState.DetailTab.allCases.filter { tab in
-            tab != .emulator || project.detectedPlatforms?.contains(.android) == true
+            tab != .emulator || isAndroidProject
         }
     }
 
@@ -159,7 +163,11 @@ struct ProjectDetailView: View {
             case .browser:
                 BrowserPane(project: project)
             case .emulator:
-                EmulatorPane(project: project)
+                if isAndroidProject {
+                    EmulatorPane(project: project)
+                } else {
+                    Color.clear
+                }
             }
             // The editor is created the first time its tab is opened, then kept mounted
             // (hidden when another tab is active) so switching away never reloads Monaco.
