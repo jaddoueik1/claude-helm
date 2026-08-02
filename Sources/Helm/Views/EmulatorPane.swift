@@ -113,8 +113,10 @@ struct EmulatorPane: View {
                         .aspectRatio(contentMode: .fit)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
-                        .gesture(tapGesture(controller, displaySize: geo.size, image: frame))
-                        .gesture(swipeGesture(controller, displaySize: geo.size, image: frame))
+                        .gesture(
+                            swipeGesture(controller, displaySize: geo.size, image: frame)
+                                .exclusively(before: tapGesture(controller, displaySize: geo.size, image: frame))
+                        )
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
