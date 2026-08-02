@@ -32,6 +32,7 @@ final class AppState {
         case workflows = "Workflows"
         case editor = "Editor"
         case browser = "Browser"
+        case emulator = "Emulator"
         var id: String { rawValue }
         var symbol: String {
             switch self {
@@ -42,6 +43,7 @@ final class AppState {
             case .workflows: return "point.3.connected.trianglepath.dotted"
             case .editor: return "pencil.and.outline"
             case .browser: return "globe"
+            case .emulator: return "candybarphone"
             }
         }
     }
@@ -58,6 +60,9 @@ final class AppState {
     var detailTab: DetailTab = .session
     /// Per-project in-app browser (owns its WKWebView; kept across tab switches).
     var browsers: [UUID: BrowserModel] = [:]
+    /// Per-project Android emulator controller (owns its running process + mirrored frame; kept
+    /// across tab switches).
+    var emulators: [UUID: EmulatorController] = [:]
     /// Most recently detected localhost dev-server URL per project (drives the banner).
     var detectedServer: [UUID: URL] = [:]
     /// The active session expanded inline on the Dashboard (terminal + usage).
@@ -526,6 +531,14 @@ final class AppState {
         let model = BrowserModel()
         browsers[project.id] = model
         return model
+    }
+
+    /// The lazily-created emulator controller for a project.
+    func emulator(for project: Project) -> EmulatorController {
+        if let existing = emulators[project.id] { return existing }
+        let controller = EmulatorController()
+        emulators[project.id] = controller
+        return controller
     }
 
     /// Single funnel for every link source. In-app-eligible links load in the

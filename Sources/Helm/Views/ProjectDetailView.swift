@@ -152,6 +152,8 @@ struct ProjectDetailView: View {
                 Color.clear
             case .browser:
                 BrowserPane(project: project)
+            case .emulator:
+                Color.clear
             }
             // The editor is created the first time its tab is opened, then kept mounted
             // (hidden when another tab is active) so switching away never reloads Monaco.
