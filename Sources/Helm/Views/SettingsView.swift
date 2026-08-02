@@ -5,6 +5,7 @@ import HelmCore
 struct SettingsView: View {
     @Environment(AppState.self) private var app
     @State private var claudePathField = ""
+    @State private var androidSDKPathField = ""
     @State private var remoteOn = false
 
     var body: some View {
@@ -85,6 +86,39 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
+            Section("Android SDK") {
+                HStack {
+                    Text("Status")
+                    Spacer()
+                    if let path = app.androidSDKPath {
+                        Label("Found", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text(path).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    } else {
+                        Label("Not found", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
+
+                HStack {
+                    TextField("Path to Android SDK", text: $androidSDKPathField)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Browse…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = false
+                        panel.canChooseDirectories = true
+                        panel.allowsMultipleSelection = false
+                        if panel.runModal() == .OK { androidSDKPathField = panel.url?.path ?? "" }
+                    }
+                    Button("Apply") {
+                        app.setAndroidSDKPath(androidSDKPathField.isEmpty ? nil : androidSDKPathField)
+                    }
+                }
+                Text("Leave empty to auto-detect from $ANDROID_HOME or ~/Library/Android/sdk.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             Section("Storage") {
                 LabeledContent("Workspace file", value: WorkspaceStore.defaultFileURL().path)
                 LabeledContent("Transcripts", value: TranscriptPath.projectsRoot().path)
@@ -93,6 +127,10 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 560, height: 600)
         .background(Theme.bg)
-        .onAppear { claudePathField = app.claudePath ?? ""; remoteOn = app.remoteRunning }
+        .onAppear {
+            claudePathField = app.claudePath ?? ""
+            androidSDKPathField = app.androidSDKPath ?? ""
+            remoteOn = app.remoteRunning
+        }
     }
 }
