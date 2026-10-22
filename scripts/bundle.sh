@@ -29,6 +29,14 @@ for b in "$BIN_PATH"/*.bundle; do
   [ -e "$b" ] && cp -R "$b" "$RES_DIR/" || true
 done
 
+# Guard: the markdown renderer (Superpowers / doc previews) reads its vendored JS/CSS from
+# the "${APP_NAME}_${APP_NAME}.bundle" SwiftPM resource bundle. A .app missing it hard-crashes
+# the moment that view renders. Fail loudly here rather than ship a broken app.
+if [ ! -d "$RES_DIR/${APP_NAME}_${APP_NAME}.bundle" ]; then
+  echo "✗ ${APP_NAME}_${APP_NAME}.bundle missing from Resources — did 'swift build' emit it in $BIN_PATH?" >&2
+  exit 1
+fi
+
 # App icon — generate once if missing, then bundle it.
 if [ ! -f "$ROOT/Helm.icns" ]; then
   echo "▶ Generating app icon…"

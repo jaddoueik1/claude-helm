@@ -11,11 +11,36 @@ enum MarkdownWebApp {
     }
 
     private static func asset(_ name: String, _ ext: String) -> String {
-        let url = Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Resources")
-            ?? Bundle.module.url(forResource: name, withExtension: ext)
+        guard let bundle = resourceBundle else { return "" }
+        let url = bundle.url(forResource: name, withExtension: ext, subdirectory: "Resources")
+            ?? bundle.url(forResource: name, withExtension: ext)
         guard let url, let s = try? String(contentsOf: url, encoding: .utf8) else { return "" }
         return s
     }
+
+    /// The `Helm` target's SwiftPM resource bundle, resolved WITHOUT `Bundle.module`.
+    ///
+    /// `Bundle.module`'s compiler-synthesized accessor calls `fatalError("unable to find
+    /// bundle …")` when the `.bundle` isn't next to the executable — an uncatchable trap that
+    /// hard-crashes the whole app the first time the markdown view renders (e.g. a Helm.app
+    /// packaged without `Helm_Helm.bundle`). Resolving it by hand instead lets a missing
+    /// bundle degrade to plain-text markdown (see the `render()` fallback below) rather than
+    /// killing the process. Resolved once, lazily.
+    private static let resourceBundle: Bundle? = {
+        let bundleName = "Helm_Helm.bundle"
+        let candidates: [URL?] = [
+            Bundle.main.resourceURL,                     // <App>.app/Contents/Resources
+            Bundle.main.bundleURL,                       // <App>.app
+            Bundle(for: BundleToken.self).resourceURL,   // dev / SwiftPM layouts
+            Bundle(for: BundleToken.self).bundleURL,
+        ]
+        for base in candidates.compactMap({ $0 }) {
+            if let bundle = Bundle(url: base.appendingPathComponent(bundleName)) { return bundle }
+        }
+        return Bundle(for: BundleToken.self)             // last resort; url(forResource:) may return nil
+    }()
+
+    private final class BundleToken {}
 
     private static let shell = """
     <!doctype html><html><head><meta charset="utf-8">
